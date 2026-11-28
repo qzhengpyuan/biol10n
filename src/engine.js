@@ -158,6 +158,77 @@ function createEngine(options) {
   // 用 WeakSet 去重，已翻过的（processed）直接跳过——否则 UniProt 这种 9k 节点页
   // 5 秒内 backlog 能堆到 4 万条，全是白跑。
   var backlogQueued = new WeakSet();
+  // 非 walk 段分片：blocks/paras/templates/walk/inline/cleanup/repair/shadow/frames 做成任务单元，
+  // 共用 scanBudgetMs 的预算；一次同步扫描最多用一个预算，剩下的由空闲回调接着跑。
+  // 顺序与旧 scan() 完全一致：段落/模板先于逐节点 walk，收尾在最后。
+  var phaseQueue = [];
+  var phaseAt = 0;
+  var phaseTimer = null;
+  var phaseMs = {};
+  function phasePending() { return phaseAt < phaseQueue.length; }
+  function syncBacklogStat() {
+    stats.backlog = (textBacklog.length - backlogAt) + (phaseQueue.length - phaseAt);
+  }
+  function cancelPhases() {
+    if (phaseTimer) {
+      if (win.cancelIdleCallback) { try { win.cancelIdleCallback(phaseTimer); } catch (e1) {} }
+      clearTimeout(phaseTimer);
+      phaseTimer = null;
+    }
+    phaseQueue = []; phaseAt = 0;
+  }
+  function schedulePhases() {
+    if (!enabled || phaseAt >= phaseQueue.length || phaseTimer) return;
+    var run = function () { phaseTimer = null; drainPhases(); };
+    if (win.requestIdleCallback) phaseTimer = win.requestIdleCallback(run, { timeout: 500 });
+    else phaseTimer = setTimeout(run, 16);
+  }
+  function drainPhases() {
+    if (!enabled) return;
+    var dl = Date.now() + (scanBudget || 120);
+    scanDeadline = dl;
+    runPhaseQueue(dl);
+    scanDeadline = 0;
+    syncBacklogStat();
+    if (phaseAt < phaseQueue.length) schedulePhases();
+  }
+  function runPhaseQueue(dl) {
+    while (phaseAt < phaseQueue.length) {
+      if (dl && Date.now() >= dl) break;
+      var u = phaseQueue[phaseAt];
+      var s = Date.now();
+      var done = phaseUnit(u, dl);
+      phaseMs[u.k] = (phaseMs[u.k] || 0) + (Date.now() - s);
+      if (!done) break;
+      phaseAt++;
+    }
+    syncBacklogStat();
+  }
+  function phaseUnit(u, dl) {
+    if (u.k === "blocks") return blocksUnit(u, dl);
+    if (u.k === "paras") return parasUnit(u, dl);
+    if (u.k === "tpl") return tplUnit(u, dl);
+    if (u.k === "walk") { walk(u.root, u.els); return true; }
+    if (u.k === "inline") return walkerUnit(u, dl, inlineNode);
+    if (u.k === "cleanup") return walkerUnit(u, dl, cleanupNode);
+    if (u.k === "repair") return walkerUnit(u, dl, repairNode);
+    if (u.k === "shadow") { translateShadowRoots(u.root); return true; }
+    if (u.k === "frames") { translateFrames(u.root); return true; }
+    if (u.k === "title") { translateTitle(); return true; }
+    return true;
+  }
+  /** 文本节点型阶段（inline/cleanup/repair）的通用时间片：u.last 记最后处理过的节点，
+   *  下一片从它之后继续。节点被重写/断开时退回从头扫，这些阶段都是幂等的。 */
+  function walkerUnit(u, dl, fn) {
+    var w = doc.createTreeWalker(u.root, 4, null, false), n, last = null, c = 0;
+    if (u.last && u.last.isConnected) { try { w.currentNode = u.last; } catch (e1) {} }
+    while ((n = w.nextNode())) {
+      if (dl && (++c & 63) === 0 && Date.now() >= dl) { u.last = last; return false; }
+      fn(n); last = n;
+    }
+    u.last = null;
+    return true;
+  }
 
   // 绝大多数要翻的串是纯 ASCII、无首尾空格、无连续空白：这种串过一遍 5 个 replace 结果是
   // 原样返回，但一次正则扫描都不做更省。大表格上 normalize 以前是 45–75 ms 纯开销。
@@ -1493,35 +1564,36 @@ function createEngine(options) {
   /** 段落已经被整段译成中文后，里面残留的内联短词（链接、<strong> 标签）
    *  往往会因为"正文保护 + 本身太短"被跳过，留下半中半英。
    *  这里只处理"所在块已经是中文"的内联节点，且必须整条命中词表，避免误伤数据。 */
+  function inlineNode(n) {
+    if (!n.isConnected) return;
+    var raw = n.nodeValue;
+    if (!raw) return;
+    var text = normalize(raw);
+    if (text.length < 2 || text.length > 60 || hasCJK(text) || !LETTER.test(text)) return;
+    if (processed.has(n)) return;
+    var el = n.parentElement;
+    if (!el || /^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA|PRE|CODE)$/i.test(el.tagName)) return;
+    var block = null;
+    try { block = el.closest("p, li, dd, dt, td, th, figcaption"); } catch (e) { block = null; }
+    if (!block) return;
+    var bcj = cjkCache.get(block);
+    if (bcj === undefined) { bcj = hasCJK(block.textContent || ""); cjkCache.set(block, bcj); }
+    if (!bcj) return;
+    if (skipNode(n) || inBlock(el) || inSkip(el)) return;
+    var v = lookupExact(text);
+    if (v === null) return;
+    var m = /^(\s*)([\s\S]*?)(\s*)$/.exec(raw);
+    if (!originals.has(n)) originals.set(n, raw);
+    if (/^[\u3400-\u9fff]/.test(v)) blankSibling(n, "previousSibling");
+    if (/[\u3400-\u9fff]$/.test(v)) blankSibling(n, "nextSibling");
+    n.nodeValue = (m ? m[1] : "") + v + (m ? m[3] : "");
+    processed.add(n);
+    stats.inline = (stats.inline || 0) + 1;
+  }
   function translateInlineInCJK(root) {
     if (!root || !root.querySelectorAll) return;
     var w = doc.createTreeWalker(root, 4, null, false), n;
-    while ((n = w.nextNode())) {
-      if (!n.isConnected) continue;
-      var raw = n.nodeValue;
-      if (!raw) continue;
-      var text = normalize(raw);
-      if (text.length < 2 || text.length > 60 || hasCJK(text) || !LETTER.test(text)) continue;
-      if (processed.has(n)) continue;
-      var el = n.parentElement;
-      if (!el || /^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA|PRE|CODE)$/i.test(el.tagName)) continue;
-      var block = null;
-      try { block = el.closest("p, li, dd, dt, td, th, figcaption"); } catch (e) { block = null; }
-      if (!block) continue;
-      var bcj = cjkCache.get(block);
-      if (bcj === undefined) { bcj = hasCJK(block.textContent || ""); cjkCache.set(block, bcj); }
-      if (!bcj) continue;
-      if (skipNode(n) || inBlock(el) || inSkip(el)) continue;
-      var v = lookupExact(text);
-      if (v === null) continue;
-      var m = /^(\s*)([\s\S]*?)(\s*)$/.exec(raw);
-      if (!originals.has(n)) originals.set(n, raw);
-      if (/^[\u3400-\u9fff]/.test(v)) blankSibling(n, "previousSibling");
-      if (/[\u3400-\u9fff]$/.test(v)) blankSibling(n, "nextSibling");
-      n.nodeValue = (m ? m[1] : "") + v + (m ? m[3] : "");
-      processed.add(n);
-      stats.inline = (stats.inline || 0) + 1;
-    }
+    while ((n = w.nextNode())) inlineNode(n);
   }
 
   /** 只修「已经被翻坏」的中文串（括号错配、半角残留）。
@@ -1551,77 +1623,80 @@ function createEngine(options) {
   /** 无条件修复扫描：站点图表库会在我们翻完之后把标签重组成半翻串
   *  （cBio 饼图图例「混合组织学（非特指：30 (2.8%）」），这类节点已经被
   *  标记为 processed，普通通道不会再碰，只能每轮扫一遍。 */
+  function repairNode(n) {
+    if (!hasRepairRules) return;
+    var v = String(n.nodeValue || "");
+    if (!v || !hasCJK(v)) return;
+    var fixed = repairText(v);
+    if (fixed === v) return;
+    if (!originals.has(n)) originals.set(n, v);
+    n.nodeValue = fixed;
+    stats.repair = (stats.repair || 0) + 1;
+  }
   function repairSweep(root) {
     if (!hasRepairRules || !root || !root.querySelectorAll) return;
     var w = doc.createTreeWalker(root, 4, null, false), n;
-    while ((n = w.nextNode())) {
-      var v = String(n.nodeValue || "");
-      if (!v || !hasCJK(v)) continue;
-      var fixed = repairText(v);
-      if (fixed === v) continue;
+    while ((n = w.nextNode())) repairNode(n);
+  }
+  function cleanupNode(n) {
+    var v = String(n.nodeValue || "");
+    if (!v) return;
+    // 本通道只修中文标点、重复句号与字面 <br>：成段英文/编号（表格数据占绝大多数）
+    // 直接跳过，省掉后面每条正则。纯空白与 ≤2 字符的标点节点必须放行（它们是修复对象）。
+    if (v.length > 2 && v.indexOf("<") < 0 && !CJK.test(v) && !/^\s*[)\]]/.test(v) && !/^\s+$/.test(v)) return;
+    // 页面把转义标签当文本渲染出来（NCBI MeSH 的 brieflinkpopdesc 里是字面 <br/>）：
+    // 不清理的话用户看到的是「…factors.<br/>Year introduced: 1966」。
+    if (/<\s*br\s*\/?>/i.test(v) && !inBlock(n.parentElement) && !inSkip(n.parentElement)) {
+      var fixed = v.replace(/\s*<\s*br\s*\/?>\s*/gi, " ");
       if (!originals.has(n)) originals.set(n, v);
       n.nodeValue = fixed;
-      stats.repair = (stats.repair || 0) + 1;
+      v = fixed;
+    }
+    var repaired = repairText(v);
+    if (repaired !== v) {
+      if (!originals.has(n)) originals.set(n, v);
+      n.nodeValue = repaired;
+      v = repaired;
+    }
+    fixUnpairedParen(n);
+    v = String(n.nodeValue || "");
+    if (/^\s+$/.test(v)) {
+      // 纯空白节点：两侧都是中文就清空
+      var pc = neighborChar(n, -1), nc = neighborChar(n, 1);
+      if (/[\u3400-\u9fff，。、；：！？）]$/.test(pc) && /^[\u3400-\u9fff（]/.test(nc)) {
+        if (!originals.has(n)) originals.set(n, v);
+        n.nodeValue = "";
+      }
+      return;
+    }
+    // 重复句末标点先查：这一节只有标点、而前文已经以同一个中文标点结尾就清空
+    if (/^[。．.！？]\s*$/.test(v)) {
+      var before = neighborChar(n, -1);
+      if (/[。！？]/.test(before)) {
+        if (!originals.has(n)) originals.set(n, v);
+        n.nodeValue = "";
+      }
+      return;
+    }
+    var lead = v.match(/^\s+/), trail = v.match(/\s+$/);
+    if (!lead && !trail) return;
+    var changed = v;
+    // 前一个字符是「（」也要吃掉后面的空格：「…多个文件（ 文件数上限）」
+    if (lead && /[\u3400-\u9fff，。、；：！？）（]$/.test(neighborChar(n, -1)) && /^[\u3400-\u9fff，。、；：！？）]/.test(changed.replace(/^\s+/, ""))) {
+      changed = changed.replace(/^\s+/, "");
+    }
+    if (trail && /^[\u3400-\u9fff（，。、；：！？]/.test(neighborChar(n, 1)) && /[\u3400-\u9fff，。、；：！？]$/.test(changed.replace(/\s+$/, ""))) {
+      changed = changed.replace(/\s+$/, "");
+    }
+    if (changed !== v) {
+      if (!originals.has(n)) originals.set(n, v);
+      n.nodeValue = changed;
     }
   }
   function cleanupPass(root) {
     if (!root || !root.querySelectorAll) return;
     var w = doc.createTreeWalker(root, 4, null, false), n;
-    while ((n = w.nextNode())) {
-      var v = String(n.nodeValue || "");
-      if (!v) continue;
-      // 本通道只修中文标点、重复句号与字面 <br>：成段英文/编号（表格数据占绝大多数）
-      // 直接跳过，省掉后面每条正则。纯空白与 ≤2 字符的标点节点必须放行（它们是修复对象）。
-      if (v.length > 2 && v.indexOf("<") < 0 && !CJK.test(v) && !/^\s*[)\]]/.test(v) && !/^\s+$/.test(v)) continue;
-      // 页面把转义标签当文本渲染出来（NCBI MeSH 的 brieflinkpopdesc 里是字面 <br/>）：
-      // 不清理的话用户看到的是「…factors.<br/>Year introduced: 1966」。
-      if (/<\s*br\s*\/?>/i.test(v) && !inBlock(n.parentElement) && !inSkip(n.parentElement)) {
-        var fixed = v.replace(/\s*<\s*br\s*\/?>\s*/gi, " ");
-        if (!originals.has(n)) originals.set(n, v);
-        n.nodeValue = fixed;
-        v = fixed;
-      }
-      var repaired = repairText(v);
-      if (repaired !== v) {
-        if (!originals.has(n)) originals.set(n, v);
-        n.nodeValue = repaired;
-        v = repaired;
-      }
-      fixUnpairedParen(n);
-      v = String(n.nodeValue || "");
-      if (/^\s+$/.test(v)) {
-        // 纯空白节点：两侧都是中文就清空
-        var pc = neighborChar(n, -1), nc = neighborChar(n, 1);
-        if (/[\u3400-\u9fff，。、；：！？）]$/.test(pc) && /^[\u3400-\u9fff（]/.test(nc)) {
-          if (!originals.has(n)) originals.set(n, v);
-          n.nodeValue = "";
-        }
-        continue;
-      }
-      // 重复句末标点先查：这一节只有标点、而前文已经以同一个中文标点结尾就清空
-      if (/^[。．.！？]\s*$/.test(v)) {
-        var before = neighborChar(n, -1);
-        if (/[。！？]/.test(before)) {
-          if (!originals.has(n)) originals.set(n, v);
-          n.nodeValue = "";
-        }
-        continue;
-      }
-      var lead = v.match(/^\s+/), trail = v.match(/\s+$/);
-      if (!lead && !trail) continue;
-      var changed = v;
-      // 前一个字符是「（」也要吃掉后面的空格：「…多个文件（ 文件数上限）」
-      if (lead && /[\u3400-\u9fff，。、；：！？）（]$/.test(neighborChar(n, -1)) && /^[\u3400-\u9fff，。、；：！？）]/.test(changed.replace(/^\s+/, ""))) {
-        changed = changed.replace(/^\s+/, "");
-      }
-      if (trail && /^[\u3400-\u9fff（，。、；：！？]/.test(neighborChar(n, 1)) && /[\u3400-\u9fff，。、；：！？]$/.test(changed.replace(/\s+$/, ""))) {
-        changed = changed.replace(/\s+$/, "");
-      }
-      if (changed !== v) {
-        if (!originals.has(n)) originals.set(n, v);
-        n.nodeValue = changed;
-      }
-    }
+    while ((n = w.nextNode())) cleanupNode(n);
   }
 
   /** 跳过纯空白节点，取这一侧第一个有内容的字符（元素取 textContent） */
@@ -1873,7 +1948,7 @@ function createEngine(options) {
     }
     if (cut >= 0) {
       for (var r = cut; r < batch.length; r++) enqueueBacklog(batch[r]);
-      stats.backlog = textBacklog.length - backlogAt;
+      syncBacklogStat();
       scheduleBacklog();
     }
   }
@@ -1902,7 +1977,7 @@ function createEngine(options) {
     }
     if (backlogAt >= textBacklog.length) { textBacklog = []; backlogAt = 0; }
     flushPunct();
-    stats.backlog = textBacklog.length - backlogAt;
+    syncBacklogStat();
     if (backlogAt < textBacklog.length) scheduleBacklog();
   }
 
@@ -1953,6 +2028,40 @@ function createEngine(options) {
   /** 整段静态文案：被链接、加粗、<br> 切碎的段落，逐节点打不中词条，改用整段文本查表。
    *  只处理内部没有嵌套块的静态容器；命中后整块换成中文（与 applyBlocks 共用原文备份，disable 可还原）。 */
   var PARAS_TAGS = { P: 1, DD: 1, LI: 1, TD: 1, TH: 1, SPAN: 1 };
+  function translateParagraphEl(el, tagFilter) {
+    if (tagFilter && !PARAS_TAGS[String(el.tagName || "").toUpperCase()]) return;
+    if (el.getAttribute && el.getAttribute("data-biol10n-block")) return;
+    // 先按原串长度粗筛：整段文案至少 100 字符。大表格里绝大多数单元格是短标签，
+    // 这一句把它们挡在 inBlock/inSkip/parasSubFlags（三次 closest）之前。
+    var raw = el.textContent || "";
+    if (raw.length < 100) return;
+    if (inBlock(el) || inSkip(el)) return;
+    var subFlags = parasSubFlags(el, 0);
+    if (subFlags & SUB_BLOCK) return;
+    // 列表项整段替换会连里面的链接一起抹掉，所以只收没有链接的 li
+    if (String(el.tagName || "").toUpperCase() === "LI" && (subFlags & SUB_ANCHOR)) return;
+    var text = normalize(raw);
+    if (text.length < 100 || text.length > 1800 || hasCJK(text)) return;
+    var hit = lookupExact(text);
+    if (hit === null || !hasCJK(hit)) return;
+    if (!blockOriginals.has(el)) {
+      blockOriginals.set(el, Array.prototype.slice.call(el.childNodes));
+      origText.set(el, String(el.textContent || ""));
+    }
+    while (el.firstChild) el.removeChild(el.firstChild);
+    el.appendChild(doc.createTextNode(hit));
+    try { el.setAttribute("data-biol10n-block", "1"); } catch (e) { /* ignore */ }
+    stats.paras = (stats.paras || 0) + 1;
+  }
+  function parasUnit(u, dl) {
+    var els = u.els;
+    for (var i = u.i; i < els.length; i++) {
+      if (dl && (i & 63) === 63 && Date.now() >= dl) { u.i = i; return false; }
+      translateParagraphEl(els[i], u.tagFilter);
+    }
+    u.i = els.length;
+    return true;
+  }
   function translateParagraphs(root, preEls) {
     if (!root || !root.querySelectorAll) return;
     var els;
@@ -1960,32 +2069,7 @@ function createEngine(options) {
     else {
       try { els = root.querySelectorAll("p, dd, li, td, th, span"); } catch (e) { return; }
     }
-    for (var i = 0; i < els.length; i++) {
-      var el = els[i];
-      if (preEls && !PARAS_TAGS[String(el.tagName || "").toUpperCase()]) continue;
-      if (el.getAttribute && el.getAttribute("data-biol10n-block")) continue;
-      // 先按原串长度粗筛：整段文案至少 100 字符。大表格里绝大多数单元格是短标签，
-      // 这一句把它们挡在 inBlock/inSkip/parasSubFlags（三次 closest）之前。
-      var raw = el.textContent || "";
-      if (raw.length < 100) continue;
-      if (inBlock(el) || inSkip(el)) continue;
-      var subFlags = parasSubFlags(el, 0);
-      if (subFlags & SUB_BLOCK) continue;
-      // 列表项整段替换会连里面的链接一起抹掉，所以只收没有链接的 li
-      if (String(el.tagName || "").toUpperCase() === "LI" && (subFlags & SUB_ANCHOR)) continue;
-      var text = normalize(raw);
-      if (text.length < 100 || text.length > 1800 || hasCJK(text)) continue;
-      var hit = lookupExact(text);
-      if (hit === null || !hasCJK(hit)) continue;
-      if (!blockOriginals.has(el)) {
-        blockOriginals.set(el, Array.prototype.slice.call(el.childNodes));
-        origText.set(el, String(el.textContent || ""));
-      }
-      while (el.firstChild) el.removeChild(el.firstChild);
-      el.appendChild(doc.createTextNode(hit));
-      try { el.setAttribute("data-biol10n-block", "1"); } catch (e) { /* ignore */ }
-      stats.paras = (stats.paras || 0) + 1;
-    }
+    for (var i = 0; i < els.length; i++) translateParagraphEl(els[i], !!preEls);
   }
 
   /** 内联元素里再套内联（<a><em>x</em></a>）是安全的：整个外层节点当一个占位符搬回去即可。
@@ -2058,53 +2142,42 @@ function createEngine(options) {
     SPAN: 1, DIV: 1, H1: 1, H2: 1, H3: 1, H4: 1, H5: 1, H6: 1,
     SMALL: 1, STRONG: 1, B: 1, EM: 1, I: 1, LABEL: 1, SECTION: 1, ARTICLE: 1
   };
-  function translateTemplates(root, preEls) {
-    if (!root || !root.querySelectorAll || !tplMap.size) return;
-    var els;
-    // 模板会把内联元素放回中文里，所以 div 也安全；段落通道不行（它会整块换成纯文本，链路就没了）。
-    // 内联文本容器同样要覆盖：ENA 检索页的「Uses <a>EBI Search</a> to perform …」挂在 <small> 上，
-    // 旧选择器只有 p/li/span/div 等块级标签，这一整句模板写了却永远不会被尝试。
-    if (preEls) els = preEls;
-    else {
-      try { els = root.querySelectorAll(TPL_SELECTOR); } catch (e) { return; }
-    }
-    for (var i = 0; i < els.length; i++) {
-      var el = els[i];
-      if (preEls && !TPL_TAGS[String(el.tagName || "").toUpperCase()]) continue;
+  function translateTemplateEl(el, tagFilter) {
+    if (tagFilter && !TPL_TAGS[String(el.tagName || "").toUpperCase()]) return;
       // 模板必须有「文字 + 至少一个槽位元素」才可能成立（单个 {{1}} 只有 6 字符，
       // 永远过不了 pat ≥20 的闸）：先看子节点形态，绝大多数表格单元格在这里就出局，
       // 不必构造 pat 字符串。
       var c0 = el.firstChild;
-      if (!c0 || !c0.nextSibling) continue;
+      if (!c0 || !c0.nextSibling) return;
       var hasElem = false, hasText = false;
       for (var cc = c0; cc; cc = cc.nextSibling) {
         if (cc.nodeType === 1) hasElem = true;
         else if (cc.nodeType === 3 && String(cc.nodeValue || "").trim()) hasText = true;
         if (hasElem && hasText) break;
       }
-      if (!hasElem || !hasText) continue;
-      if (el.getAttribute && el.getAttribute("data-biol10n-block")) continue;
+      if (!hasElem || !hasText) return;
+      if (el.getAttribute && el.getAttribute("data-biol10n-block")) return;
       // 已经按模板替换过的元素正常跳过；但站点框架会把整块重渲染回英文（ENA 的 Angular
       // 就把 {{1}} 链接换回 <a>Query Syntax documentation</a>），此后中文消失、标记还在，
       // 原逻辑会让这块永远是英文。判据只看现在还有没有汉字：没有就当作重渲染，允许再翻一次。
       if (el.getAttribute && el.getAttribute("data-biol10n-tpl")) {
         var nowVis = normalize(visibleJoinedText(el, []).join(""));
-        if (hasCJK(nowVis)) continue;
+        if (hasCJK(nowVis)) return;
         try { el.removeAttribute("data-biol10n-tpl"); } catch (e0) { /* ignore */ }
       }
-      if (inBlock(el) || inSkip(el)) continue;
+      if (inBlock(el) || inSkip(el)) return;
       // 含块级子元素的容器也放行：buildTemplate 只给内联前缀建模板，尾部块级节点原序补回。
       var t = buildTemplate(el);
-      if (!t) continue;
+      if (!t) return;
       var zh = tplMap.get(t.pat);
-      if (!zh) continue;
+      if (!zh) return;
       var used = [], m, re = /\{\{(\d+)\}\}/g;
       while ((m = re.exec(zh))) used.push(Number(m[1]));
-      if (used.length !== t.slots.length) continue;
+      if (used.length !== t.slots.length) return;
       var sorted = used.slice().sort(function (a, b) { return a - b; });
       var ok = true;
       for (var u = 0; u < sorted.length; u++) if (sorted[u] !== u + 1) { ok = false; break; }
-      if (!ok) continue;
+      if (!ok) return;
 
       // 先备份整块子节点，disable 时原样挂回
       if (!blockOriginals.has(el)) {
@@ -2137,10 +2210,60 @@ function createEngine(options) {
       }
       try { el.setAttribute("data-biol10n-tpl", "1"); } catch (e) { /* ignore */ }
       stats.tpl++;
+  }
+  function tplUnit(u, dl) {
+    var els = u.els;
+    for (var i = u.i; i < els.length; i++) {
+      if (dl && (i & 63) === 63 && Date.now() >= dl) { u.i = i; return false; }
+      translateTemplateEl(els[i], u.tagFilter);
     }
+    u.i = els.length;
+    return true;
+  }
+  function translateTemplates(root, preEls) {
+    if (!root || !root.querySelectorAll || !tplMap.size) return;
+    var els;
+    if (preEls) els = preEls;
+    else {
+      try { els = root.querySelectorAll(TPL_SELECTOR); } catch (e) { return; }
+    }
+    for (var i = 0; i < els.length; i++) translateTemplateEl(els[i], !!preEls);
   }
 
   // 整块替换：给被拆成逐字母 span / 被内嵌链接切碎的块用（词条打不中时）
+  function applyBlockEl(el, b) {
+    var cur = String(el.textContent || "").replace(/\s+/g, " ").trim();
+    if (cur === b.text) return;
+    // 选择器可能命中多个同结构的块（首页三张卡片都是 div.col-12.col-lg-3 > p），
+    // 用 match 限定只替换内容里含这个特征的块，避免把别的块写成同一段话。
+    if (b.match && cur.indexOf(b.match) < 0) return;
+    // 先把原始子节点摘下来存着，disable 时原样挂回去（保留链接与事件）
+    if (!blockOriginals.has(el)) {
+      blockOriginals.set(el, Array.prototype.slice.call(el.childNodes));
+      origText.set(el, String(el.textContent || ""));
+    }
+    while (el.firstChild) el.removeChild(el.firstChild);
+    el.appendChild(doc.createTextNode(b.text));
+    // 标记：整块替换过的元素，其子节点不再参与漫游翻译
+    //（否则 option 文本会被压回英文后又被词条翻成中文，来回打架）
+    try { el.setAttribute("data-biol10n-block", "1"); } catch (e) { /* ignore */ }
+    stats.blocks = (stats.blocks || 0) + 1;
+  }
+  function blocksUnit(u, dl) {
+    var list = site.blocks;
+    if (!list || !list.length) return true;
+    for (; u.i < list.length; u.i++) {
+      var b = list[u.i];
+      var els;
+      try { els = doc.querySelectorAll(b.sel); } catch (e) { u.j = 0; continue; }
+      for (; u.j < els.length; u.j++) {
+        if (dl && (u.j & 31) === 31 && Date.now() >= dl) return false;
+        applyBlockEl(els[u.j], b);
+      }
+      u.j = 0;
+    }
+    return true;
+  }
   function applyBlocks() {
     var list = site.blocks;
     if (!list || !list.length) return;
@@ -2148,25 +2271,7 @@ function createEngine(options) {
       var b = list[i];
       var els;
       try { els = doc.querySelectorAll(b.sel); } catch (e) { continue; }
-      for (var j = 0; j < els.length; j++) {
-        var el = els[j];
-        var cur = String(el.textContent || "").replace(/\s+/g, " ").trim();
-        if (cur === b.text) continue;
-        // 选择器可能命中多个同结构的块（首页三张卡片都是 div.col-12.col-lg-3 > p），
-        // 用 match 限定只替换内容里含这个特征的块，避免把别的块写成同一段话。
-        if (b.match && cur.indexOf(b.match) < 0) continue;
-        // 先把原始子节点摘下来存着，disable 时原样挂回去（保留链接与事件）
-        if (!blockOriginals.has(el)) {
-          blockOriginals.set(el, Array.prototype.slice.call(el.childNodes));
-          origText.set(el, String(el.textContent || ""));
-        }
-        while (el.firstChild) el.removeChild(el.firstChild);
-        el.appendChild(doc.createTextNode(b.text));
-        // 标记：整块替换过的元素，其子节点不再参与漫游翻译
-        //（否则 option 文本会被压回英文后又被词条翻成中文，来回打架）
-        try { el.setAttribute("data-biol10n-block", "1"); } catch (e) { /* ignore */ }
-        stats.blocks = (stats.blocks || 0) + 1;
-      }
+      for (var j = 0; j < els.length; j++) applyBlockEl(els[j], b);
     }
   }
 
@@ -2316,12 +2421,10 @@ function createEngine(options) {
   function scan() {
     if (!enabled) return;
     resetNodeCaches();
+    cancelPhases();
+    phaseMs = {};
     scanDeadline = scanBudget ? Date.now() + scanBudget : 0;
-    var now = (typeof performance !== "undefined" && performance.now) ? function () { return performance.now(); } : function () { return 0; };
-    var T = [now()];
-    applyBlocks();
     var roots = scopeRoots();
-    T.push(now());
     // 每个 root 只查一次元素表：段落、模板、属性三条通道共用，
     // 原来三条通道各查一次全量选择器，大页面上光查询就是几百毫秒。
     var elSets = [];
@@ -2331,29 +2434,38 @@ function createEngine(options) {
       var nl = roots[eq].querySelectorAll ? roots[eq].querySelectorAll("*") : null;
       elSets.push(nl && nl.length ? Array.prototype.slice.call(nl) : []);
     }
-    for (var q = 0; q < roots.length; q++) { markScoped(roots[q]); translateParagraphs(roots[q], elSets[q]); }
-    for (var tq = 0; tq < roots.length; tq++) translateTemplates(roots[tq], elSets[tq]);
-    T.push(now());
-    for (var i = 0; i < roots.length; i++) walk(roots[i], elSets[i]);
-    scanDeadline = 0;
-    T.push(now());
-    for (var k = 0; k < roots.length; k++) translateInlineInCJK(roots[k]);
-    flushPunct();
-    T.push(now());
-    for (var j = 0; j < roots.length; j++) cleanupPass(roots[j]);
-    for (var rj = 0; rj < roots.length; rj++) repairSweep(roots[rj]);
+    // 队列顺序 = 旧 scan() 的执行顺序：blocks → 每个 root 的 markScoped+paras → 模板 →
+    // 逐节点 walk → inline → cleanup → repair → shadow → frames。预算用完就停在当前单元，
+    // 由 drainPhases() 从断点继续（walk 自己的文本 backlog 照旧独立消费）。
+    phaseQueue = [];
+    phaseAt = 0;
+    if (site.blocks && site.blocks.length) phaseQueue.push({ k: "blocks", i: 0, j: 0 });
+    for (var q = 0; q < roots.length; q++) {
+      markScoped(roots[q]);
+      phaseQueue.push({ k: "paras", root: roots[q], els: elSets[q], i: 0, tagFilter: true });
+    }
+    for (var tq = 0; tq < roots.length; tq++) phaseQueue.push({ k: "tpl", root: roots[tq], els: elSets[tq], i: 0, tagFilter: true });
+    for (var i = 0; i < roots.length; i++) phaseQueue.push({ k: "walk", root: roots[i], els: elSets[i] });
+    for (var k = 0; k < roots.length; k++) phaseQueue.push({ k: "inline", root: roots[k], last: null });
+    for (var j = 0; j < roots.length; j++) phaseQueue.push({ k: "cleanup", root: roots[j], last: null });
+    for (var rj = 0; rj < roots.length; rj++) phaseQueue.push({ k: "repair", root: roots[rj], last: null });
     // shadow DOM 里的界面节点在主文档选择器之外，最后单独跑一遍（可嵌套）
-    for (var sj = 0; sj < roots.length; sj++) translateShadowRoots(roots[sj]);
+    for (var sj = 0; sj < roots.length; sj++) phaseQueue.push({ k: "shadow", root: roots[sj] });
     // 同源 iframe（Ensembl BioMart）里的界面同样在主文档之外
-    for (var fj = 0; fj < roots.length; fj++) translateFrames(roots[fj]);
-    T.push(now());
+    for (var fj = 0; fj < roots.length; fj++) phaseQueue.push({ k: "frames", root: roots[fj] });
+    scanDeadline = scanBudget ? Date.now() + scanBudget : 0;
+    runPhaseQueue(scanDeadline);
+    scanDeadline = 0;
+    flushPunct();
     stats.time = {
-      blocks: Math.round(T[1] - T[0]),
-      paras: Math.round(T[2] - T[1]),
-      walk: Math.round(T[3] - T[2]),
-      inline: Math.round(T[4] - T[3]),
-      cleanup: Math.round(T[5] - T[4])
+      blocks: Math.round(phaseMs.blocks || 0),
+      paras: Math.round((phaseMs.paras || 0) + (phaseMs.tpl || 0)),
+      walk: Math.round(phaseMs.walk || 0),
+      inline: Math.round(phaseMs.inline || 0),
+      cleanup: Math.round((phaseMs.cleanup || 0) + (phaseMs.repair || 0))
     };
+    if (phaseAt < phaseQueue.length) schedulePhases();
+    syncBacklogStat();
     // SPA 站路由后 React 会重写 <title>；任何一次重扫都顺带校正标题
     translateTitle();
   }
@@ -2378,6 +2490,13 @@ function createEngine(options) {
         }
         return true;
       });
+    }
+    // 段落/模板阶段还在排队时先不要逐节点 walk：否则整句会先被翻成半中半英，
+    // 随后整段通道又因为已有汉字而跳过。等阶段队列清空再处理 mutation。
+    if (phaseAt < phaseQueue.length) {
+      for (var qi = 0; qi < items.length; qi++) queue.add(items[qi]);
+      if (!timer) timer = setTimeout(flush, 16);
+      return;
     }
     // 时间预算：页面持续渲染时（CELLxGENE 的数据集表格一秒能插上千行）一次 flush
     // 处理完所有节点会把主线程占住好几秒。超过 120ms 就把剩下的留到下一拍，
@@ -2688,9 +2807,10 @@ function createEngine(options) {
     }
     textBacklog = [];
     backlogAt = 0;
+    cancelPhases();
     pendingPunct = [];
     pendingPunctSeen = new WeakSet();
-    stats.backlog = 0;
+    syncBacklogStat();
     restore();
     // SPA 可能在中间又改写过 <title>（GDC 的首页就是这样），导致 doc.title 不再等于
     // translatedTitle；只要当前标题还是中文，就说明它仍是我们写的，照原样还回去。

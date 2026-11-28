@@ -91,6 +91,12 @@
   剩下的进 backlog，由空闲回调按同样预算补完；不传该选项时行为与以前完全一致（测试/CLI 都整页扫）。
   backlog 用 WeakSet 去重（重扫/rescan 会重复看到同一批节点），`disable()` 时清空。
   分片只改节奏不改结果：最终 `hitExact` 与不分片一致（`test/perf-engine.test.mjs` 钉住）。
+- **非 walk 段分片（0.17.8）**：blocks / paras / templates / walk / inline / cleanup / repair / shadow / frames
+  做成任务单元队列，共用同一份预算；预算用完停在当前单元（段落存元素下标、文本阶段存最后处理的节点），
+  空闲回调从断点续跑。段落/模板未完成时 `flush()` 暂缓逐节点 walk，避免整句先被翻成半中半英；
+  `disable()` 清空队列，`stats.backlog` 同时计未完成单元。
+  4.2 万元素重复内容页：`scanBudgetMs=120` 的同步阻塞 404→188 ms，最终命中 16,000 与整页扫描一致
+  （`test/scan-phases.test.mjs` 钉住）。
 
 扫描本身的耗时（jsdom 合成页，2000 行 × 6 列 ≈ 3.6 万元素 / 3.4 万文本节点）：
 
@@ -99,7 +105,7 @@
 | 首扫 | 3301 ms | ~930 ms |
 | 重扫 | 1200 ms | ~350 ms |
 | 重复内容页（4.2 万元素）首扫 | 2310 ms | ~550 ms |
-| 同上，开 `scanBudgetMs: 120`（同步阻塞） | — | ~368 ms，其余空闲补 |
+| 同上，开 `scanBudgetMs: 120`（同步阻塞） | — | ~188 ms，其余空闲补 |
 
 保持这个量级的四个前提（改引擎时别退回去）：
 

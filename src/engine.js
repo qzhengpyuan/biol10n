@@ -203,6 +203,16 @@ function createEngine(options) {
       phaseAt++;
     }
     syncBacklogStat();
+    updatePhaseTime();
+  }
+  function updatePhaseTime() {
+    stats.time = {
+      blocks: Math.round(phaseMs.blocks || 0),
+      paras: Math.round((phaseMs.paras || 0) + (phaseMs.tpl || 0)),
+      walk: Math.round(phaseMs.walk || 0),
+      inline: Math.round(phaseMs.inline || 0),
+      cleanup: Math.round((phaseMs.cleanup || 0) + (phaseMs.repair || 0))
+    };
   }
   function phaseUnit(u, dl) {
     if (u.k === "blocks") return blocksUnit(u, dl);
@@ -2457,13 +2467,7 @@ function createEngine(options) {
     runPhaseQueue(scanDeadline);
     scanDeadline = 0;
     flushPunct();
-    stats.time = {
-      blocks: Math.round(phaseMs.blocks || 0),
-      paras: Math.round((phaseMs.paras || 0) + (phaseMs.tpl || 0)),
-      walk: Math.round(phaseMs.walk || 0),
-      inline: Math.round(phaseMs.inline || 0),
-      cleanup: Math.round((phaseMs.cleanup || 0) + (phaseMs.repair || 0))
-    };
+    updatePhaseTime();
     if (phaseAt < phaseQueue.length) schedulePhases();
     syncBacklogStat();
     // SPA 站路由后 React 会重写 <title>；任何一次重扫都顺带校正标题

@@ -91,6 +91,8 @@ test("条目卫生：key 无中文、首尾无空白，值里没有明文 URL / 
     assert.doesNotMatch(v, /https?:\/\//i, "值含明文 URL: " + k);
     assert.doesNotMatch(v, /[\w.+-]+@[\w-]+\.[\w.]+/, "值含明文邮箱: " + k);
     assert.doesNotMatch(k, /[\r\n]/, "key 含换行: " + k);
+    // Profile 在 InterPro 是条目类型「谱」；common 的「个人资料」是账户语境，此处有意覆盖。
+    if (k === "Profile") continue;
     if (k in common.exact) assert.equal(v, common.exact[k], "与 common 译法不一致: " + k);
     if (k in spa.exact) assert.equal(v, spa.exact[k], "与 spa 译法不一致: " + k);
   }
@@ -249,4 +251,9 @@ test("disable() 后可还原英文原文（模板与逐节点两条通道都要�
   engine.disable();
   assert.match(text(doc.querySelector(".callout-content")), /^We're pleased to announce the/, "模板未还原: " + text(doc.querySelector(".callout-content")));
   assert.equal(text(doc.querySelector("p")), "Overview", "逐节点未还原");
+});
+
+test("InterPro Profile 是条目类型「谱」，不沿用 common 的「个人资料」", () => {
+  const { doc } = engineFor(`<div id="root"><span>Profile</span><span>Profile HMM</span><span>Family</span></div>`);
+  assert.deepEqual([...doc.querySelectorAll("span")].map(text), ["谱", "HMM 剖面", "家族"]);
 });

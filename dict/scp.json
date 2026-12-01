@@ -257,9 +257,17 @@
     "Something went wrong.": "出现了问题。",
     "Refresh the page": "刷新页面",
     "Request Exemption": "申请豁免",
-    "Users per month who viewed this study.": "每月查看该研究的用户数。"
+    "Users per month who viewed this study.": "每月查看该研究的用户数。",
+    "My annotations": "我的注释",
+    "My studies": "我的研究",
+    "My billing projects": "我的计费项目",
+    "Resources": "资源"
   },
   "rules": [
+    {
+      "re": "^Data release date: (.+)$",
+      "to": "数据发布日期：$1"
+    },
     {
       "re": "^(\\d[\\d,]*) studies$",
       "to": "$1 项研究"

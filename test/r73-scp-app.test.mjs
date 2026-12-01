@@ -234,3 +234,12 @@ test('disable 后新增段原文原样回来（含模板段与属性）', () => 
   assert.equal(d.querySelector('input').getAttribute('placeholder'), 'Search for a filter');
   assert.equal(d.querySelector('[aria-label]').getAttribute('aria-label'), 'Remove X343 (section 1)');
 });
+test('用户菜单、侧栏资源标题与数据发布日期', () => {
+  const d = doc(
+    "<div class='dropdown-menu'><a>My annotations</a><a>My studies</a><a>My billing projects</a></div>" +
+      "<h5>Resources</h5><p>Data release date: January 01, 2027</p>"
+  );
+  assert.deepEqual([...d.querySelectorAll('a')].map(text), ['我的注释', '我的研究', '我的计费项目']);
+  assert.equal(text(d.querySelector('h5')), '资源');
+  assert.equal(text(d.querySelector('p')), '数据发布日期：2027 年 1 月 01 日');
+});

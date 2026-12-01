@@ -243,3 +243,35 @@ test('用户菜单、侧栏资源标题与数据发布日期', () => {
   assert.equal(text(d.querySelector('h5')), '资源');
   assert.equal(text(d.querySelector('p')), '数据发布日期：2027 年 1 月 01 日');
 });
+
+test('收藏视图按钮 title', () => {
+  const d = doc("<span id='bookmark-manager' title='Bookmark this view'></span>");
+  assert.equal(d.querySelector('#bookmark-manager').getAttribute('title'), '收藏此视图');
+});
+
+
+test('我的研究、注释与计费页面文案', () => {
+  const html =
+    "<p id='b1'>You must complete your FireCloud registration before viewing your available billing projects. If this error persists, please contact support at:</p>" +
+    "<p id='b2'>Toggles how long before you are signed out of your session. The two options are 24 hours (default) or 15 minutes (recommended for shared workstations).</p>" +
+    "<p id='b3'>Please complete your Terra registration</p>" +
+    "<div><span>Owner</span><span>Visibility</span><span>Visuals</span><span>Annotation labels</span><span>Source cluster</span><span>Source resolution</span><span>Created by</span></div>" +
+    "<p id='b4'>No data available in table</p>" +
+    "<input placeholder='Find annotation by name...'>" +
+    "<table><tr><th id='th' aria-label='Name: activate to sort column ascending'>Name</th></tr></table>";
+  const d = doc(html);
+  assert.equal(text(d.querySelector('#b1')), '查看可用计费项目前，必须先完成 FireCloud 注册。如果此错误持续出现，请联系支持：');
+  assert.equal(text(d.querySelector('#b2')), '控制会话在多久无操作后退出登录。两个选项为 24 小时（默认）或 15 分钟（推荐用于共享工作站）。');
+  assert.equal(text(d.querySelector('#b3')), '请完成 Terra 注册');
+  assert.deepEqual([...d.querySelectorAll('div span')].map(text), ['所有者', '可见性', '可视化', '注释标签', '来源聚类', '来源分辨率', '创建者']);
+  assert.equal(text(d.querySelector('#b4')), '表中暂无数据');
+  assert.equal(d.querySelector('input').getAttribute('placeholder'), '按名称查找注释…');
+  assert.equal(d.querySelector('#th').getAttribute('aria-label'), '名称：激活以按升序排序');
+});
+
+
+test('排序按钮 title', () => {
+  const d = doc("<span id='sort' title='Toggle SortBy'></span>");
+  assert.equal(d.querySelector('#sort').getAttribute('title'), '切换排序方式');
+});
+

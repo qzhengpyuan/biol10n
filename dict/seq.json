@@ -169,9 +169,19 @@
     "Single_copy": "单拷贝",
     "Duplicated": "重复",
     "Fragmented": "片段化",
-    "Missing": "缺失"
+    "Missing": "缺失",
+    "Order TALEN/CRISPR clone": "订购 TALEN/CRISPR 克隆",
+    "Order full-length cDNA clone": "订购全长 cDNA 克隆",
+    "Order qPCR primer": "订购 qPCR 引物",
+    "GenScript latest version of gene cDNA ORF Clone": "GenScript 最新版基因 cDNA ORF 克隆",
+    "Entrez Sequences Quick Start - Entrez Sequences Help": "Entrez 序列快速入门 - Entrez 序列帮助",
+    "GEO Profile records associated with Nucleotide record": "与核苷酸记录关联的 GEO 表达谱记录"
   },
   "rules": [
+    {
+      "re": "^Order (\\S+) cDNA Clone\\|Lysate\\|Protein\\|Antibody\\|RNAi$",
+      "to": "订购 $1 cDNA 克隆｜裂解物｜蛋白｜抗体｜RNAi"
+    },
     {
       "re": "^NCBI Reference Sequence: (.+)$",
       "to": "NCBI 参考序列：$1"

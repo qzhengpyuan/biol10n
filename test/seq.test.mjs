@@ -198,6 +198,28 @@ test("装配页统计：BUSCO 标签与未定位 scaffold 句", () => {
   dom.window.close();
 });
 
+test("LinkOut 供应商链接与帮助链接", () => {
+  const html =
+    '<a class="brieflinkpopperctrl">Order TALEN/CRISPR clone</a>' +
+    '<a class="brieflinkpopperctrl">Order full-length cDNA clone</a>' +
+    '<a class="brieflinkpopperctrl">Order qPCR primer</a>' +
+    '<a class="brieflinkpopperctrl">Order NM_010923 cDNA Clone|Lysate|Protein|Antibody|RNAi</a>' +
+    '<a>GenScript latest version of gene cDNA ORF Clone</a>' +
+    '<a>Entrez Sequences Quick Start - Entrez Sequences Help</a>' +
+    '<div id="pop">GEO Profile records associated with Nucleotide record</div>';
+  const { dom, doc } = boot(html);
+  assert.deepEqual([...doc.querySelectorAll("a")].map((a) => a.textContent), [
+    "订购 TALEN/CRISPR 克隆",
+    "订购全长 cDNA 克隆",
+    "订购 qPCR 引物",
+    "订购 NM_010923 cDNA 克隆｜裂解物｜蛋白｜抗体｜RNAi",
+    "GenScript 最新版基因 cDNA ORF 克隆",
+    "Entrez 序列快速入门 - Entrez 序列帮助"
+  ]);
+  assert.equal(doc.getElementById("pop").textContent, "与核苷酸记录关联的 GEO 表达谱记录");
+  dom.window.close();
+});
+
 test("词表自检：条数、汉字、无自映射、无邮箱/网址", () => {
   const keys = Object.keys(dict.exact);
   assert.ok(keys.length >= 120, "exact 条数应 ≥ 120，实际 " + keys.length);

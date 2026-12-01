@@ -134,9 +134,10 @@ test("分页：jig 翻页控件（/gene/7157）的 of 是独立文本节点，�
   assert.equal(ctl.querySelector("input").getAttribute("value"), "2");
   assert.equal(ctl.querySelector("label").textContent.trim(), "第", "Page 标签翻成第");
   assert.equal(ctl.querySelector(".ui-ncbigrid-paged-endPage").textContent.trim(), "3", "总页数原样");
-  // 已知限制：这一处仍是「第 [2] of 3」。修它需要引擎把 input 邻接片段拼起来，
-  // 或在 config/sites.json 里对 .ui-ncbigrid-paged-pageControl 做 block/skip（不在本册范围）。
-  assert.ok(/\bof\b/.test(ctl.textContent), "裸 of 片段保持英文，不加会波及正文的规则: " + ctl.textContent);
+  // 0.17.8：scopedExact 把这里独立的 of 换成「页，共」，读作「第 [2] 页，共 3」；
+  // 只作用于分页器，正文里单独成节点的 of 不动（见 ncbi-gene-r2 的分页器测试）。
+  assert.ok(!/\bof\b/.test(ctl.textContent), "分页器里的 of 应已本地化: " + ctl.textContent);
+  assert.match(ctl.textContent, /页，共/, ctl.textContent);
 });
 
 test("分页片段：of N / of N pages 都收成斜杠式", () => {

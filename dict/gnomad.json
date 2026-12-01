@@ -274,7 +274,8 @@
     "Copy link to ClinVar": "复制 ClinVar 的链接",
     "Copy link to Ensembl Variant Effect Predictor": "复制 Ensembl Variant Effect Predictor 的链接",
     "Select transcript for": "精选转录本：",
-    ". For more detailed and up to date SpliceAI and Pangolin predictions, please visit our": "。如需更详细、最新的 SpliceAI 与 Pangolin 预测，请访问我们的"
+    ". For more detailed and up to date SpliceAI and Pangolin predictions, please visit our": "。如需更详细、最新的 SpliceAI 与 Pangolin 预测，请访问我们的",
+    "Search by gene, region, or variant": "按基因、区域或变异检索"
   },
   "rules": [
     {

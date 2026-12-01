@@ -554,3 +554,10 @@ test("下载页渲染：发行版本导航、区块标题与多槽位说明模�
   assert.deepEqual([...doc.querySelectorAll("li")].map(text), ["显示 URL：", "复制 URL："]);
   assert.equal(text(doc.querySelector("span")), "从以下位置下载");
 });
+
+test('首页检索框', () => {
+  // 页脚 "see the terms of use" 属正文句内链接，按正文保护保持英文，不收词表。
+  const { doc: d } = engineFor("<input placeholder='Search by gene, region, or variant'>");
+  assert.equal(d.querySelector('input').getAttribute('placeholder'), '按基因、区域或变异检索');
+});
+

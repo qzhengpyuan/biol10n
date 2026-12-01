@@ -1996,6 +1996,11 @@ function createEngine(options) {
     if (!scopedList.length || !root || !root.querySelectorAll) return;
     for (var i = 0; i < scopedList.length; i++) {
       var entry = scopedList[i], els;
+      // 动态插入的节点自己就是 scoped 容器时（NCBI 分页器整块后插），
+      // querySelectorAll 不含根节点，必须单独匹配一次，否则 scopedExact 永远不生效。
+      if (root.nodeType === 1 && root.matches) {
+        try { if (root.matches(entry.sel)) scopedEls.set(root, entry.map); } catch (e0) {}
+      }
       try { els = root.querySelectorAll(entry.sel); } catch (e) { continue; }
       for (var j = 0; j < els.length; j++) scopedEls.set(els[j], entry.map);
     }
@@ -2517,6 +2522,8 @@ function createEngine(options) {
       // 否则只有 walk 的逐节点命中，会出现「根据第 14434 号行政令, federal agencies are …」这种半中半英。
       if (host && host.nodeType === 1) {
         var up = host.parentNode;
+        // 后插的 scoped 容器（分页器/导航）不在 scan 时的元素表里，补登记后再走模板/逐节点。
+        markScoped(host);
         translateTemplates(up && up.nodeType === 1 && up !== doc.body ? up : host);
       }
       walk(host);

@@ -44,7 +44,8 @@ function boot(html) {
       scope: "body",
       block: "pre, code, kbd, samp, textarea",
       proseExempt: ".usa-banner, .usa-media_block-body, [class*=disclaimer]",
-      attrs: ["placeholder", "title", "aria-label", "alt", "value", "data-qtip"]
+      attrs: ["placeholder", "title", "aria-label", "alt", "value", "data-qtip"],
+      scopedExact: read("../config/sites.json").sites.find((s) => s.id === "ncbi-gene").scopedExact || []
     }
   });
   engine.start();
@@ -194,3 +195,35 @@ test("引擎：LinkOut 说明句模板仍命中且保留内联链接", () => {
   assert.ok(lo.textContent.includes("资源由外部提供方提供，相应链接由这些提供方负责维护。"), lo.textContent);
   assert.equal(lo.querySelectorAll("a").length, 1, "模板丢了链接");
 });
+
+test("分页控件：of 只在分页器内换成「页，共」", () => {
+  const doc = boot(
+    "<div class='ui-ncbigrid-paged-pageControl pagination'><label>第</label><input value='1'><span>of</span> <span class='ui-ncbigrid-paged-endPage'>1</span></div>" +
+      "<p id='out'>of</p>"
+  );
+  assert.equal(doc.querySelector(".ui-ncbigrid-paged-pageControl").textContent.replace(/\s+/g, " ").trim(), "第页，共 1");
+  assert.equal(doc.getElementById("out").textContent, "of", "分页器外不得改 of");
+});
+
+
+test("分页器后插：MutationObserver 补登记 scopedExact", async () => {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://www.ncbi.nlm.nih.gov/gene/7157" });
+  const engine = createEngine({
+    document: dom.window.document,
+    window: dom.window,
+    data: siteData(),
+    site: {
+      scope: "body",
+      block: "pre, code, kbd, samp, textarea",
+      scopedExact: read("../config/sites.json").sites.find((s) => s.id === "ncbi-gene").scopedExact || []
+    }
+  });
+  engine.start();
+  const box = dom.window.document.createElement("div");
+  box.className = "ui-ncbigrid-paged-pageControl pagination";
+  box.innerHTML = "<label>第</label><input value='1'><span>of</span> <span class='ui-ncbigrid-paged-endPage'>1</span>";
+  dom.window.document.getElementById("root").appendChild(box);
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(box.textContent.replace(/\s+/g, " ").trim(), "第页，共 1");
+});
+

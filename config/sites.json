@@ -134,6 +134,14 @@
       "attrs": [
         "data-qtip"
       ],
+      "scopedExact": [
+        {
+          "sel": ".ui-ncbigrid-paged-pageControl",
+          "exact": {
+            "of": "页，共"
+          }
+        }
+      ],
       "missNoise": [
         "re:^EC$",
         "re:^AC[0-9]{5,}(\\.[0-9]+)?$",

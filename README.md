@@ -5,6 +5,7 @@
 离线词库驱动的生物医学网站界面汉化脚本（Tampermonkey / ScriptCat）。
 
 仓库地址：<https://github.com/qzhengpyuan/biol10n>
+GreasyFork：<https://greasyfork.org/zh-CN/scripts/608786>（0.17.14，公开）
 脚本猫脚本站：<https://scriptcat.org/zh-CN/script-show-page/9127>（已公开，站内搜索「BioL10n」即可找到）
 
 ## 为什么做这个
@@ -36,10 +37,11 @@ PubMed、GEO、UCSC、Ensembl、KEGG、HPA、cBioPortal、GDC 这些数据库、
 
 ## 安装
 
-脚本已在脚本猫公开：站内搜索「BioL10n」即可找到，也可以直接用下面的链接安装。
+脚本已在 GreasyFork 与脚本猫公开：站内搜索「BioL10n」即可找到，也可以直接用下面的链接安装。
 
 1. 装 Tampermonkey（Chrome / Firefox）或 ScriptCat
-2. 打开 [脚本猫页面](https://scriptcat.org/zh-CN/script-show-page/9127) 点安装
+2. 打开 [GreasyFork 页面](https://greasyfork.org/zh-CN/scripts/608786) 或 [脚本猫页面](https://scriptcat.org/zh-CN/script-show-page/9127) 点安装
+   - GreasyFork 上的代码为过 2,097,152 字符上限做了压缩；可读源码与提交历史以 GitHub 为准
    - 或者直接导入源码：[biol10n.user.js](https://raw.githubusercontent.com/qzhengpyuan/biol10n/release/biol10n.user.js)
 3. 打开已支持的站点，界面文本自动变中文；右下角「中」字悬浮球上双击、或按 `Alt+Shift+L`，可以随时切回原文（不刷新页面）
 
@@ -94,7 +96,7 @@ ScriptCat 在新版 Chrome（MV3）下还需要在 `chrome://extensions` → 脚
 
 构建时每本词库单独 gzip + base64 打包，运行时按站解压（`DecompressionStream`），不用本站的词库一个字节都不解。
 
-- 单文件产物 **2180 KB**（2,232,264 字节）；词库里 118 个文件共 36405 条词条（含 1894 条规则）+ 2252 条模板，覆盖 95 个站点
+- 单文件产物 **2187 KB**（2,239,811 字节）；词库里 118 个文件共 36465 条词条（含 1896 条规则）+ 2252 条模板，覆盖 95 个站点
 - 解压开销在 `document-end` 之后：PubMed 帮助页 24–140 ms、HPA 133–241 ms（三本词库合计约 150 KB 的 base64）
 - 整页首次扫描（同时修掉了两处 O(n²)：`querySelector("br")` 与逐节点 `textContent`）：PubMed 帮助页 98–117 ms、HPA 281 ms，脚本整体耗时 34–473 ms
 - 大表格页（3.6 万元素 / 3.4 万文本节点的数据集表格）：首扫 3.3 s → **0.93 s**、重扫 1.2 s → **0.35 s**（-72% / -71%）；同一批词反复出现 2 万次的页面：首扫 2.3 s → **0.55 s**、重扫 0.54 s → **0.17 s**。做法：
@@ -237,7 +239,7 @@ ScriptCat 在新版 Chrome（MV3）下还需要在 `chrome://extensions` → 脚
 | geo-docs | 432 | 1 | 60 | GEO 文档体系（/geo/info、FAQ、MIAME、提交指南） |
 | geo-extra | 248 | 13 |  | GEO / GDS / SRA 检索页补漏 |
 | gepia2 | 180 | 9 |  | GEPIA2 |
-| gnomad | 266 | 17 | 7 | gnomAD |
+| gnomad | 267 | 17 | 7 | gnomAD |
 | gtex | 536 | 14 | 41 | GTEx Portal（含数据集页与文档） |
 | gtex-home | 245 | 13 | 33 | GTEx 首页与文档补漏 |
 | gxa | 570 | 54 |  | Expression Atlas（实验页、组织枚举、下载） |
@@ -246,9 +248,9 @@ ScriptCat 在新版 Chrome（MV3）下还需要在 `chrome://extensions` → 脚
 | hpo | 184 | 10 | 9 | Human Phenotype Ontology（首页、术语页、基因页、注释与下载） |
 | imagej | 374 | 2 | 82 | ImageJ / Fiji Wiki（下载、插件、更新站点） |
 | intact | 219 | 7 | 56 |  |
-| interpro | 382 | 19 | 4 | InterPro（首页、检索、条目、蛋白页、帮助） |
+| interpro | 383 | 19 | 4 | InterPro（首页、检索、条目、蛋白页、帮助） |
 | jaspar | 353 | 17 | 37 |  |
-| kegg | 567 | 16 |  | KEGG（含帮助文档与通路图查看页） |
+| kegg | 570 | 16 |  | KEGG（含帮助文档与通路图查看页） |
 | kegg-docs | 113 | 1 | 3 | KEGG 帮助文档 |
 | kegg-docs2 | 89 | 2 | 4 | KEGG 文档补漏（通路、模块、KO） |
 | medgen-gtr | 335 | 72 | 2 | MedGen / GTR |
@@ -286,8 +288,8 @@ ScriptCat 在新版 Chrome（MV3）下还需要在 `chrome://extensions` → 脚
 | rcsb-home | 17 | 4 | 8 | RCSB PDB 新版首页 |
 | reactome | 541 | 58 | 7 | Reactome（通路页、检索、下载、通路浏览器） |
 | rfam | 363 | 37 | 31 | Rfam（首页、家族页、检索、下载、帮助文档） |
-| scp | 251 | 5 | 7 |  |
-| seq | 162 | 15 |  | NCBI Nucleotide / Protein / Assembly |
+| scp | 300 | 6 | 7 |  |
+| seq | 168 | 16 |  | NCBI Nucleotide / Protein / Assembly |
 | seq2 | 37 | 5 | 1 | NCBI Nucleotide / Protein 补漏 |
 | snakemake | 207 | 17 | 86 | Snakemake 工作流文档（教程、参考、部署） |
 | snp | 123 | 4 | 5 | NCBI dbSNP |
@@ -306,7 +308,7 @@ ScriptCat 在新版 Chrome（MV3）下还需要在 `chrome://extensions` → 脚
 | uniprot | 769 | 16 |  | UniProt |
 | uniprot2 | 100 | 15 |  | UniProt 补漏（条目页、检索、下载） |
 
-合计 **36405 条 / 1894 条规则 / 2252 条模板**（118 册 / 95 站点）。词库按家族复用，加一个站通常只增 50–300 条。
+合计 **36465 条 / 1896 条规则 / 2252 条模板**（118 册 / 95 站点）。词库按家族复用，加一个站通常只增 50–300 条。
 
 ## 开发
 

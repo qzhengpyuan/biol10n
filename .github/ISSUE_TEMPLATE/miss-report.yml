@@ -1,0 +1,42 @@
+name: 漏翻 / 误翻报告
+description: 报告没翻到的英文，或译错、半中半英的文本
+title: "[漏翻] "
+labels: ["漏翻"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        在脚本的「漏翻记录」窗口点「复制 Markdown」，把内容整段粘到下面的「记录」里。
+        一条记录包含时间、类型、站点、页面、英文原文、当前文本与选择器。
+
+  - type: textarea
+    id: records
+    attributes:
+      label: 记录
+      description: 从记录窗口复制 Markdown 原样粘贴，不要改写选择器
+      placeholder: |
+        ### BioL10n 漏翻/误翻记录
+        - [ ] **漏翻** · 2026-12-03 19:00 · pubmed.ncbi.nlm.nih.gov/12345/
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 脚本版本
+      description: 控制台执行 __BIOL10N.stats()，或看脚本管理器里的版本号
+      placeholder: 0.18.0
+    validations:
+      required: true
+
+  - type: input
+    id: env
+    attributes:
+      label: 浏览器与脚本管理器
+      placeholder: Chrome 143 + ScriptCat 0.16 / Firefox + Tampermonkey 5.x
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望译法或补充说明
+      description: 截图可直接拖进来；半中半英请指出是哪一句

@@ -2397,6 +2397,17 @@ function createEngine(options) {
     return found ? parts.join("") : null;
   }
 
+  /** 返回某个元素被翻之前的属性原文（placeholder/title/aria-label/alt…）。
+   *  记录「属性没翻」时要拿它跟当前值比对；不是被翻过的元素返回 null。 */
+  function originalAttrs(el) {
+    if (!el || el.nodeType !== 1) return null;
+    var rec = originals.get(el);
+    if (!rec || typeof rec !== "object") return null;
+    var out = {};
+    for (var k in rec) if (Object.prototype.hasOwnProperty.call(rec, k)) out[k] = rec[k];
+    return out;
+  }
+
   /** 按英文原文拼出正文：已翻译的节点取 originals，没翻的取现状。
    *  给「复制原文」用，不写 DOM、不重扫，避免闪烁。 */
   function englishText(root) {
@@ -2859,6 +2870,7 @@ function createEngine(options) {
     translateText: function (s) { return translate(normalize(s)); },
     debugWhy: debugWhy,
     originalText: originalText,
+    originalAttrs: originalAttrs,
     englishText: englishText,
     stats: stats,
     misses: function () { return Array.from(misses); },

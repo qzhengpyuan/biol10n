@@ -43,7 +43,7 @@ npm run build         # 生成 dist/biol10n.user.js
 
 ## 红线
 
-1. **离线**：脚本里不得出现 `fetch` / `XMLHttpRequest` / `WebSocket` / `GM_*` / `@require` / `@resource` / `@connect`。`tools/check.mjs` 会扫描。
+1. **离线**：脚本里不得出现 `fetch` / `XMLHttpRequest` / `WebSocket` / `@require` / `@resource` / `@connect`。`GM_*` 只允许记录库用的 `GM_getValue` / `GM_setValue` / `GM_deleteValue`；`GM_xmlhttpRequest`、`GM_download`、`GM_cookie`、`GM_notification` 一律禁止。`tools/check.mjs` 会扫描 `src/engine.js`、`src/ui.js`、`src/boot.js`。
 2. **只改文本**：只动文本节点 `nodeValue` 与 `placeholder`/`title`/`aria-label`/`alt`（以及按钮型 input 的 value）。不增删元素、不改样式与事件、不碰用户输入。
 3. **不塞隐私**：仓库是公开的。不提交本机路径、用户名、主机名、邮箱（只允许 noreply）、截图、页面采集产物。
 4. **许可**：本项目 MIT。通用界面词的译法可自行撰写；**不得成批复制 GPL 仓库（如 github-chinese）的词库**，那会让整个仓库变成 GPL 衍生。

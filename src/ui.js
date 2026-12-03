@@ -104,6 +104,623 @@ function createBioL10nUI(opts) {
     if (settingsOpen) refresh();
   }
 
+
+  // ---------- 记录库：跨网页的漏翻/误翻记录（0.18.0） ----------
+  // 存储优先级：脚本管理器的 GM 存储（按脚本跨站点共享）→ localStorage（只在本站）。
+  // 记录只落本机，导出由用户手动复制/下载；脚本不联网、不上传。
+  var RECORD_KEY = "biol10n:records";
+  var RECORD_CAP = 800;
+  var hasGM = (typeof GM_getValue === "function") && (typeof GM_setValue === "function");
+  var records = null;
+  var recordsOpen = false;
+  var recWin = null;
+  var recTitle = null;
+  var recList = null;
+  var recHostBtn = null;
+  var recAllBtn = null;
+  var recFilter = "host";
+  var markOn = false;
+  var markBox = null;
+  var markHint = null;
+  var markRaf = 0;
+  var markCount = 0;
+
+  function loadRecords() {
+    if (records) return records;
+    var raw = "";
+    var fromGM = false;
+    if (hasGM) {
+      try { raw = GM_getValue(RECORD_KEY, ""); } catch (e1) { raw = ""; }
+      fromGM = !!raw;
+    }
+    if (!raw) {
+      try { raw = win.localStorage.getItem(RECORD_KEY) || ""; } catch (e2) { raw = ""; }
+    }
+    var arr = [];
+    if (raw) { try { arr = JSON.parse(raw); } catch (e3) { arr = []; } }
+    records = Array.isArray(arr) ? arr.filter(function (r) { return r && typeof r.en === "string" && r.en; }) : [];
+    if (records.length > RECORD_CAP) records = records.slice(records.length - RECORD_CAP);
+    // 之前没有 GM 授权时存在 localStorage 的旧记录，第一次读到就搬进跨站存储。
+    if (hasGM && !fromGM && records.length) saveRecords();
+    return records;
+  }
+
+  function saveRecords() {
+    if (!records) return false;
+    if (records.length > RECORD_CAP) records = records.slice(records.length - RECORD_CAP);
+    var s = JSON.stringify(records);
+    var ok = false;
+    if (hasGM) {
+      try { GM_setValue(RECORD_KEY, s); ok = true; } catch (e1) { ok = false; }
+      if (ok) {
+        try { win.localStorage.removeItem(RECORD_KEY); } catch (e2) {}
+        return true;
+      }
+    }
+    try { win.localStorage.setItem(RECORD_KEY, s); ok = true; } catch (e3) { ok = false; }
+    return ok;
+  }
+
+  function recordCount() { return loadRecords().length; }
+
+  function recKey(r) {
+    return (r.host || "") + "\u0001" + (r.path || "") + "\u0001" + (r.attr || "") + "\u0001" + (r.sel || "") + "\u0001" + (r.en || "");
+  }
+
+  function addRecord(rec) {
+    if (!rec || !rec.en) return null;
+    loadRecords();
+    var k = recKey(rec);
+    for (var i = records.length - 1; i >= 0; i--) {
+      if (recKey(records[i]) === k) {
+        records[i].ts = rec.ts || Date.now();
+        records[i].n = (records[i].n || 1) + 1;
+        if (rec.zh) records[i].zh = rec.zh;
+        saveRecords();
+        refreshState();
+        if (recordsOpen) renderRecords();
+        return records[i];
+      }
+    }
+    rec.id = "r" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    rec.n = 1;
+    records.push(rec);
+    saveRecords();
+    refreshState();
+    if (recordsOpen) renderRecords();
+    return rec;
+  }
+
+  function removeRecord(id) {
+    loadRecords();
+    records = records.filter(function (r) { return r.id !== id; });
+    saveRecords();
+    refreshState();
+    if (recordsOpen) renderRecords();
+  }
+
+  function clearRecords() {
+    records = [];
+    if (hasGM && typeof GM_deleteValue === "function") { try { GM_deleteValue(RECORD_KEY); } catch (e1) {} }
+    try { win.localStorage.removeItem(RECORD_KEY); } catch (e2) {}
+    refreshState();
+    if (recordsOpen) renderRecords();
+    toast("记录已清空");
+  }
+
+  function visibleRecords() {
+    loadRecords();
+    var host = win.location.hostname || "";
+    var list = records.filter(function (r) { return recFilter === "all" || r.host === host; });
+    list.sort(function (a, b) { return (b.ts || 0) - (a.ts || 0); });
+    return list;
+  }
+
+  var CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
+  function cleanText(s) { return String(s == null ? "" : s).replace(/\s+/g, " ").trim(); }
+  function kindName(k) {
+    if (k === "bad") return "误翻待改";
+    if (k === "attr") return "属性未翻";
+    return "漏翻";
+  }
+  function fmtTs(ts) {
+    var d = new Date(ts || Date.now());
+    function p(n) { return n < 10 ? "0" + n : String(n); }
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+  }
+
+  var BLOCK_SEL = "p,li,td,th,dd,dt,blockquote,figcaption,caption,h1,h2,h3,h4,h5,h6,label,button,a,summary,pre,div,section,article";
+  function pickBlock(t) {
+    var cur = t, i = 0;
+    while (cur && cur.nodeType === 1 && i < 8) {
+      if (cur.matches && cur.matches(BLOCK_SEL) && cleanText(cur.textContent)) return cur;
+      cur = cur.parentElement;
+      i++;
+    }
+    return t && t.nodeType === 1 ? t : null;
+  }
+
+  function cssSelector(el0) {
+    var parts = [], cur = el0, depth = 0;
+    while (cur && cur.nodeType === 1 && cur !== doc.body && cur !== doc.documentElement && depth < 7) {
+      var tag = cur.tagName.toLowerCase();
+      if (cur.id) {
+        parts.unshift(tag + '[id="' + String(cur.id).replace(/"/g, '\\"') + '"]');
+        break;
+      }
+      var idx = 1, sib = cur;
+      while ((sib = sib.previousElementSibling)) if (sib.tagName === cur.tagName) idx++;
+      parts.unshift(tag + ":nth-of-type(" + idx + ")");
+      cur = cur.parentElement;
+      depth++;
+    }
+    return parts.length ? parts.join(" > ") : String(el0.tagName || "").toLowerCase();
+  }
+
+  function nearestHeading(el0) {
+    var cur = el0, hops = 0;
+    while (cur && cur.parentElement && hops < 5) {
+      var prev = cur.previousElementSibling, n = 0;
+      while (prev && n < 15) {
+        if (/^H[1-6]$/.test(prev.tagName)) return cleanText(prev.textContent).slice(0, 80);
+        if (prev.querySelector) {
+          var h = prev.querySelector("h1,h2,h3,h4,h5,h6");
+          if (h) return cleanText(h.textContent).slice(0, 80);
+        }
+        prev = prev.previousElementSibling;
+        n++;
+      }
+      cur = cur.parentElement;
+      hops++;
+    }
+    return "";
+  }
+
+  function baseRecord() {
+    var loc = win.location || {};
+    return {
+      ts: Date.now(),
+      host: loc.hostname || "",
+      path: loc.pathname || "/",
+      url: String(loc.href || "").slice(0, 400),
+      title: String(doc.title || "").slice(0, 120),
+      site: site.id || "",
+      dicts: dicts.map(function (d) { return d && d.id; }).filter(Boolean).slice(0, 8),
+      ver: version
+    };
+  }
+
+  var ATTR_NAMES = ["placeholder", "title", "aria-label", "alt"];
+  function attrRecordFor(el0) {
+    if (!el0 || !el0.getAttribute) return null;
+    var orig = null;
+    try { orig = engine && engine.originalAttrs ? engine.originalAttrs(el0) : null; } catch (e1) { orig = null; }
+    for (var i = 0; i < ATTR_NAMES.length; i++) {
+      var name = ATTR_NAMES[i];
+      var now = cleanText(el0.getAttribute(name));
+      if (!now || !/[A-Za-z]/.test(now) || CJK_RE.test(now)) continue;
+      var before = orig && orig[name] ? cleanText(orig[name]) : now;
+      if (before !== now) continue;
+      var r = baseRecord();
+      r.kind = "attr";
+      r.attr = name;
+      r.en = now.slice(0, 500);
+      r.zh = "";
+      r.sel = cssSelector(el0);
+      r.head = nearestHeading(el0);
+      r.tag = el0.tagName.toLowerCase();
+      r.cls = String(el0.className || "").slice(0, 80);
+      return r;
+    }
+    return null;
+  }
+
+  function textRecord(block) {
+    var now = cleanText(block.textContent);
+    if (!now) return null;
+    var en = "";
+    try { en = cleanText(engine && engine.originalText ? engine.originalText(block) : ""); } catch (e1) { en = ""; }
+    var kind = "miss", zh = "";
+    if (CJK_RE.test(now)) {
+      kind = "bad";
+      zh = now;
+      if (!en) en = now;
+      if (!/[A-Za-z]/.test(en)) return null;
+    } else {
+      en = en || now;
+      if (!/[A-Za-z]/.test(en)) return null;
+    }
+    var r = baseRecord();
+    r.kind = kind;
+    r.en = en.slice(0, 1000);
+    r.zh = zh.slice(0, 1000);
+    r.sel = cssSelector(block);
+    r.head = nearestHeading(block);
+    r.tag = block.tagName.toLowerCase();
+    r.cls = String(block.className || "").slice(0, 80);
+    return r;
+  }
+
+  /** 记录一个元素：点控件优先记属性，否则记它所在段落的文本。 */
+  function recordElement(el0) {
+    if (!el0 || el0.nodeType !== 1) return null;
+    var block = pickBlock(el0);
+    if (!block) return null;
+    var tag = String(el0.tagName || "").toLowerCase();
+    var rec = null;
+    if (/^(input|textarea|select|img|button)$/.test(tag) || el0.getAttribute("placeholder") || el0.getAttribute("aria-label")) {
+      rec = attrRecordFor(el0);
+    }
+    if (!rec) rec = textRecord(block);
+    if (!rec) return null;
+    return addRecord(rec);
+  }
+
+  function toastAction(msg, label, fn) {
+    var t = el("div", "bl-toast");
+    t.setAttribute("data-biol10n-ui", "1");
+    t.appendChild(doc.createTextNode(msg));
+    if (label && fn) {
+      var b = el("button", "bl-toast-act", label);
+      b.type = "button";
+      b.addEventListener("click", function (e) {
+        e.stopPropagation();
+        try { fn(); } catch (e1) {}
+        t.style.opacity = "0";
+        win.setTimeout(function () { t.remove(); }, 250);
+      });
+      t.appendChild(b);
+    }
+    (doc.body || doc.documentElement).appendChild(t);
+    if (typeof win.requestAnimationFrame === "function") win.requestAnimationFrame(function () { t.style.opacity = "1"; });
+    else t.style.opacity = "1";
+    win.setTimeout(function () {
+      t.style.opacity = "0";
+      win.setTimeout(function () { t.remove(); }, 250);
+    }, 5000);
+  }
+
+  // ---------- 标记模式：点网页段落即记录 ----------
+  function hideMarkBox() { if (markBox) markBox.style.display = "none"; }
+
+  function onMarkMove(e) {
+    if (!markOn || markRaf) return;
+    var t = e.target;
+    var run = function () {
+      if (!markOn) return;
+      if (!t || !t.closest || t.closest("[data-biol10n-ui]")) { hideMarkBox(); return; }
+      var block = pickBlock(t);
+      if (!block || !block.getBoundingClientRect) { hideMarkBox(); return; }
+      var r = block.getBoundingClientRect();
+      if (!markBox) return;
+      markBox.style.display = "block";
+      markBox.style.left = Math.max(0, r.left) + "px";
+      markBox.style.top = Math.max(0, r.top) + "px";
+      markBox.style.width = Math.max(0, r.width) + "px";
+      markBox.style.height = Math.max(0, r.height) + "px";
+    };
+    if (typeof win.requestAnimationFrame === "function") {
+      markRaf = win.requestAnimationFrame(function () { markRaf = 0; run(); });
+    } else {
+      run();
+    }
+  }
+
+  function onMarkClick(e) {
+    if (!markOn) return;
+    if (e.button !== 0 || e.altKey || e.ctrlKey || e.metaKey) return;
+    var t = e.target;
+    if (t && t.closest && t.closest("[data-biol10n-ui]")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+    var rec = recordElement(t);
+    if (!rec) { toast("这一段没有可记录的英文/中文内容"); return; }
+    markCount++;
+    if (markHint) markHint.textContent = "标记模式：点段落记一条 · Esc 退出 · 本次已记 " + markCount + " 条 · 累计 " + recordCount() + " 条";
+    toastAction("已记录：" + rec.en.slice(0, 16) + "（累计 " + recordCount() + " 条）", "撤销", function () {
+      removeRecord(rec.id);
+      toast("已撤销这条记录");
+    });
+  }
+
+  function toggleMark(force) {
+    var want = force === undefined ? !markOn : !!force;
+    if (want === markOn) return markOn;
+    markOn = want;
+    markCount = 0;
+    if (!markBox) {
+      markBox = el("div", "bl-markbox");
+      markBox.setAttribute("data-biol10n-ui", "1");
+      (doc.body || doc.documentElement).appendChild(markBox);
+    }
+    if (!markHint) {
+      markHint = el("div", "bl-markhint");
+      markHint.setAttribute("data-biol10n-ui", "1");
+      (doc.body || doc.documentElement).appendChild(markHint);
+    }
+    if (markOn) {
+      doc.documentElement.classList.add("bl-marking");
+      markHint.style.display = "block";
+      markHint.textContent = "标记模式：点段落记一条 · Esc 退出 · 累计 " + recordCount() + " 条";
+      doc.addEventListener("mousemove", onMarkMove, true);
+      doc.addEventListener("click", onMarkClick, true);
+      toast("标记模式已开：点要记的段落");
+    } else {
+      doc.documentElement.classList.remove("bl-marking");
+      if (markHint) markHint.style.display = "none";
+      hideMarkBox();
+      doc.removeEventListener("mousemove", onMarkMove, true);
+      doc.removeEventListener("click", onMarkClick, true);
+      toast("已退出标记模式");
+    }
+    refreshState();
+    return markOn;
+  }
+
+  // ---------- 记录窗口 ----------
+  function locateRecord(r) {
+    if (!r || (r.host || "") !== (win.location.hostname || "")) { toast("记录不在当前网站，无法定位"); return false; }
+    if (!r.sel) { toast("这条是扫页导入的，没有精确位置"); return false; }
+    var target = null;
+    try { target = doc.querySelector(r.sel); } catch (e1) { target = null; }
+    if (!target) { toast("页面上找不到这条记录的位置（页面可能已更新）"); return false; }
+    try { target.scrollIntoView({ block: "center" }); } catch (e2) { try { target.scrollIntoView(); } catch (e3) {} }
+    target.classList.add("bl-hit", "bl-hit-cur");
+    win.setTimeout(function () { target.classList.remove("bl-hit", "bl-hit-cur"); }, 2200);
+    return true;
+  }
+
+  function recordsMarkdown(list) {
+    list = list || visibleRecords();
+    var head = "### BioL10n 漏翻/误翻记录\n\n共 " + list.length + " 条 · 脚本 v" + (version || "?") + " · 导出 " + fmtTs(Date.now()) + "\n";
+    var lines = [head];
+    list.forEach(function (r) {
+      lines.push("- [ ] **" + kindName(r.kind) + "** · " + fmtTs(r.ts) + " · " + (r.host || "") + (r.path && r.path !== "/" ? r.path : ""));
+      lines.push("  - 页面：" + (r.url || ""));
+      if (r.sel) lines.push("  - 位置：\u0060" + String(r.sel).replace(/\u0060/g, "'") + "\u0060" + (r.head ? "（最近标题：" + r.head + "）" : ""));
+      if (r.attr) lines.push("  - 属性：" + r.attr);
+      lines.push("  - 原文：" + (r.en || ""));
+      if (r.zh) lines.push("  - 当前：" + (r.zh || ""));
+      if (r.dicts && r.dicts.length) lines.push("  - 词库：" + r.dicts.join(", "));
+      if (r.n > 1) lines.push("  - 重复标记：" + r.n + " 次");
+    });
+    return lines.join("\n");
+  }
+
+  function recordsTSV(list) {
+    list = list || visibleRecords();
+    var rows = ["时间\t类型\t站点\t页面\t原文\t当前\t选择器\t属性\t词库"];
+    list.forEach(function (r) {
+      rows.push([fmtTs(r.ts), kindName(r.kind), r.host || "", r.url || "", r.en || "", r.zh || "", r.sel || "", r.attr || "", (r.dicts || []).join(",")].join("\t"));
+    });
+    return rows.join("\n");
+  }
+
+  function recordsJSON(list) {
+    list = list || visibleRecords();
+    return JSON.stringify({
+      tool: "BioL10n",
+      version: version,
+      exportedAt: new Date().toISOString(),
+      storage: hasGM ? "gm" : "local",
+      count: list.length,
+      records: list
+    }, null, 2);
+  }
+
+  function exportMarkdown(list) {
+    list = list || visibleRecords();
+    if (!list.length) { toast("还没有记录"); return ""; }
+    var text = recordsMarkdown(list);
+    copyPayload(text, "已复制 Markdown（" + list.length + " 条）");
+    return text;
+  }
+
+  function exportTSV(list) {
+    list = list || visibleRecords();
+    if (!list.length) { toast("还没有记录"); return ""; }
+    var text = recordsTSV(list);
+    copyPayload(text, "已复制 TSV（" + list.length + " 条）");
+    return text;
+  }
+
+  function downloadJSON(list) {
+    list = list || visibleRecords();
+    if (!list.length) { toast("还没有记录"); return false; }
+    var text = recordsJSON(list);
+    try {
+      var blob = new win.Blob([text], { type: "application/json" });
+      var a = doc.createElement("a");
+      a.href = win.URL.createObjectURL(blob);
+      a.download = "biol10n-records-" + new Date().toISOString().slice(0, 10) + ".json";
+      a.style.display = "none";
+      (doc.body || doc.documentElement).appendChild(a);
+      a.click();
+      win.setTimeout(function () { try { win.URL.revokeObjectURL(a.href); } catch (e1) {} a.remove(); }, 800);
+      toast("已下载 JSON");
+      return true;
+    } catch (e2) { toast("下载失败，可改用复制 Markdown"); return false; }
+  }
+
+  function recRow(r) {
+    var row = el("div", "bl-rec-row");
+    var top = el("div", "bl-rec-top");
+    top.appendChild(el("span", "bl-rec-kind bl-k-" + (r.kind || "miss"), kindName(r.kind)));
+    top.appendChild(el("span", "bl-rec-time", fmtTs(r.ts)));
+    top.appendChild(el("span", "bl-rec-host", (r.host || "") + (r.path && r.path !== "/" ? r.path : "")));
+    var del = el("button", "bl-rec-del", "\u00d7");
+    del.type = "button";
+    del.title = "删除这条";
+    del.addEventListener("click", function (e) { e.stopPropagation(); removeRecord(r.id); });
+    top.appendChild(del);
+    row.appendChild(top);
+    row.appendChild(el("div", "bl-rec-en", r.en || ""));
+    if (r.zh) row.appendChild(el("div", "bl-rec-zh", "当前：" + r.zh));
+    var meta = [];
+    if (r.head) meta.push("标题：" + r.head);
+    if (r.attr) meta.push("属性：" + r.attr);
+    if (r.sel) meta.push(r.sel);
+    else if (r.scan) meta.push("扫页：" + r.scan);
+    if (r.n > 1) meta.push("重复 " + r.n + " 次");
+    row.appendChild(el("div", "bl-rec-meta", meta.join(" · ")));
+    var detail = el("div", "bl-rec-detail");
+    detail.style.display = "none";
+    var urlLine = el("div");
+    urlLine.appendChild(el("b", null, "页面："));
+    urlLine.appendChild(doc.createTextNode(r.url || ""));
+    detail.appendChild(urlLine);
+    if (r.title) {
+      var tLine = el("div");
+      tLine.appendChild(el("b", null, "标题页："));
+      tLine.appendChild(doc.createTextNode(r.title));
+      detail.appendChild(tLine);
+    }
+    if (r.dicts && r.dicts.length) {
+      var dLine = el("div");
+      dLine.appendChild(el("b", null, "词库："));
+      dLine.appendChild(doc.createTextNode(r.dicts.join(", ")));
+      detail.appendChild(dLine);
+    }
+    var acts = el("div");
+    var cpy = el("button", "bl-rec-act", "复制这条");
+    cpy.type = "button";
+    cpy.addEventListener("click", function (e) { e.stopPropagation(); copyPayload(recordsMarkdown([r]), "已复制这条记录"); });
+    acts.appendChild(cpy);
+    if ((r.host || "") === (win.location.hostname || "")) {
+      var loc = el("button", "bl-rec-act", "定位");
+      loc.type = "button";
+      loc.addEventListener("click", function (e) { e.stopPropagation(); locateRecord(r); });
+      acts.appendChild(loc);
+    }
+    detail.appendChild(acts);
+    row.appendChild(detail);
+    row.addEventListener("click", function (e) {
+      if (e.target && e.target.closest && e.target.closest("button")) return;
+      detail.style.display = detail.style.display === "none" ? "" : "none";
+    });
+    return row;
+  }
+
+  function renderRecords() {
+    if (!recWin || !recList) return;
+    var list = visibleRecords();
+    var host = win.location.hostname || "";
+    if (recTitle) recTitle.textContent = "记录（" + list.length + (recFilter === "host" ? " 本站" : " 全部") + "）";
+    if (recHostBtn) recHostBtn.className = "bl-rec-fbtn" + (recFilter === "host" ? " bl-on" : "");
+    if (recAllBtn) recAllBtn.className = "bl-rec-fbtn" + (recFilter === "all" ? " bl-on" : "");
+    recList.textContent = "";
+    if (!list.length) {
+      recList.appendChild(el("div", "bl-rec-empty", recFilter === "host" ? "本站还没有记录。点悬浮球里的「标记漏翻」开始。" : "还没有任何记录。"));
+      return;
+    }
+    list.forEach(function (r) { recList.appendChild(recRow(r)); });
+    if (recFilter === "host" && loadRecords().length > list.length) {
+      recList.appendChild(el("div", "bl-rec-empty", "另有 " + (loadRecords().length - list.length) + " 条来自其他网站，点「全部」查看。"));
+    }
+  }
+
+  function buildRecords() {
+    recWin = el("div", "bl-rec");
+    recWin.setAttribute("data-biol10n-ui", "1");
+    recWin.setAttribute("role", "dialog");
+    var hd = el("div", "bl-hd");
+    recTitle = el("span", null, "记录");
+    hd.appendChild(recTitle);
+    hd.appendChild(el("span", "bl-v", hasGM ? "跨站 · 脚本存储" : "本站 · localStorage"));
+    var x = el("button", "bl-x", "\u00d7");
+    x.type = "button";
+    x.title = "关闭";
+    x.addEventListener("click", function () { toggleRecords(false); });
+    hd.appendChild(x);
+    recWin.appendChild(hd);
+
+    var filt = el("div", "bl-rec-filter");
+    recHostBtn = el("button", "bl-rec-fbtn bl-on", "本站");
+    recHostBtn.type = "button";
+    recHostBtn.addEventListener("click", function () { recFilter = "host"; renderRecords(); });
+    filt.appendChild(recHostBtn);
+    recAllBtn = el("button", "bl-rec-fbtn", "全部");
+    recAllBtn.type = "button";
+    recAllBtn.addEventListener("click", function () { recFilter = "all"; renderRecords(); });
+    filt.appendChild(recAllBtn);
+    recWin.appendChild(filt);
+
+    recList = el("div", "bl-rec-list");
+    recWin.appendChild(recList);
+
+    var ft = el("div", "bl-rec-ft");
+    var md = el("button", "bl-btn", "复制 Markdown");
+    md.type = "button";
+    md.addEventListener("click", function () { exportMarkdown(); });
+    ft.appendChild(md);
+    var tsv = el("button", "bl-btn", "复制 TSV");
+    tsv.type = "button";
+    tsv.addEventListener("click", function () { exportTSV(); });
+    ft.appendChild(tsv);
+    var js = el("button", "bl-btn", "下载 JSON");
+    js.type = "button";
+    js.addEventListener("click", function () { downloadJSON(); });
+    ft.appendChild(js);
+    var clr = el("button", "bl-btn", "清空");
+    clr.type = "button";
+    var armed = false, armTimer = null;
+    clr.addEventListener("click", function () {
+      if (!armed) {
+        armed = true;
+        clr.textContent = "再点一次清空（不可恢复）";
+        armTimer = win.setTimeout(function () { armed = false; clr.textContent = "清空"; }, 3000);
+        return;
+      }
+      if (armTimer) win.clearTimeout(armTimer);
+      armed = false;
+      clr.textContent = "清空";
+      clearRecords();
+    });
+    ft.appendChild(clr);
+    var close = el("button", "bl-btn", "关闭");
+    close.type = "button";
+    close.addEventListener("click", function () { toggleRecords(false); });
+    ft.appendChild(close);
+    recWin.appendChild(ft);
+    (doc.body || doc.documentElement).appendChild(recWin);
+  }
+
+  function toggleRecords(force) {
+    var want = force === undefined ? !recordsOpen : !!force;
+    if (!want) {
+      recordsOpen = false;
+      if (recWin) recWin.style.display = "none";
+      return false;
+    }
+    if (!recWin) buildRecords();
+    recordsOpen = true;
+    recWin.style.display = "";
+    renderRecords();
+    refreshState();
+    return true;
+  }
+
+  function importPageMisses() {
+    var list = collectMisses();
+    var added = 0;
+    for (var i = 0; i < list.length; i++) {
+      var x = list[i];
+      var r = baseRecord();
+      r.kind = "miss";
+      r.en = String(x.t || "").slice(0, 1000);
+      r.zh = "";
+      r.sel = "";
+      r.head = "";
+      r.tag = x.tag || "";
+      r.scan = x.at || "";
+      if (addRecord(r)) added++;
+    }
+    toast(list.length ? "本页扫到 " + list.length + " 条，加入/更新 " + added + " 条" : "本页没扫到明显漏翻");
+    if (recordsOpen) renderRecords();
+    return added;
+  }
+
   // ---------- DOM ----------
   function el(tag, cls, text) {
     var n = doc.createElement(tag);
@@ -179,6 +796,38 @@ function createBioL10nUI(opts) {
     ".bl-pop-sep{border-top:1px solid #eaeef2;margin:7px 0 0}",
     ".bl-pop-more{border:0;background:none;color:#1a73e8;font-size:11.5px;cursor:pointer;padding:6px 2px 0;display:block;width:100%;text-align:left}",
     ".bl-pop-more:hover{text-decoration:underline}",
+    ".bl-pop-btn.bl-markbtn{background:#f59f00;border-color:#f59f00;margin-top:6px}",
+    ".bl-pop-btn.bl-markbtn:hover{background:#e08e00}",
+    ".bl-badge.bl-mark{background:#f59f00;opacity:1}",
+    ".bl-markbox{position:fixed;border:2px solid #f59f00;background:rgba(245,159,0,.12);border-radius:3px;pointer-events:none;z-index:2147483646;display:none}",
+    ".bl-markhint{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);background:#1f2328;color:#fff;font-size:12px;line-height:1.4;padding:7px 12px;border-radius:16px;z-index:2147483647;box-shadow:0 2px 10px rgba(0,0,0,.3);pointer-events:none;display:none;max-width:calc(100vw - 28px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+    "html.bl-marking,html.bl-marking *{cursor:crosshair!important}",
+    ".bl-toast-act{margin-left:8px;border:0;background:rgba(255,255,255,.18);color:#fff;border-radius:4px;padding:1px 7px;font-size:11px;cursor:pointer}",
+    ".bl-rec{position:fixed;left:14px;bottom:54px;width:560px;max-width:calc(100vw - 28px);max-height:76vh;overflow:auto;background:#fff;color:#1f2328;border:1px solid #d0d7de;border-radius:10px;box-shadow:0 8px 28px rgba(0,0,0,.28);z-index:2147483647;font-size:12px;line-height:1.55;padding:0}",
+    ".bl-rec-list{padding:8px 11px;display:flex;flex-direction:column;gap:6px}",
+    ".bl-rec-row{border:1px solid #eaeef2;border-radius:7px;padding:6px 8px;cursor:pointer}",
+    ".bl-rec-row:hover{background:#f6f8fa}",
+    ".bl-rec-top{display:flex;align-items:center;gap:6px;margin-bottom:2px}",
+    ".bl-rec-kind{font-size:10.5px;padding:1px 6px;border-radius:9px;background:#e8f0fe;color:#1a73e8;white-space:nowrap}",
+    ".bl-rec-kind.bl-k-bad{background:#fff4e5;color:#b26a00}",
+    ".bl-rec-kind.bl-k-attr{background:#e6f4ea;color:#137333}",
+    ".bl-rec-time{color:#8c959f;font-size:10.5px;white-space:nowrap}",
+    ".bl-rec-host{color:#8c959f;font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}",
+    ".bl-rec-del{margin-left:auto;border:0;background:none;color:#8c959f;cursor:pointer;font-size:15px;line-height:1;padding:0 2px}",
+    ".bl-rec-del:hover{color:#cf222e}",
+    ".bl-rec-en{word-break:break-word}",
+    ".bl-rec-zh{color:#57606a;word-break:break-word;margin-top:1px}",
+    ".bl-rec-meta{color:#8c959f;font-size:10.5px;margin-top:2px;word-break:break-all}",
+    ".bl-rec-detail{border-top:1px dashed #d0d7de;margin-top:5px;padding-top:5px;color:#57606a;font-size:11px;word-break:break-all}",
+    ".bl-rec-detail b{color:#1f2328;font-weight:600}",
+    ".bl-rec-act{border:1px solid #d0d7de;background:#f6f8fa;color:#1f2328;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer;margin:5px 6px 0 0}",
+    ".bl-rec-act:hover{background:#eaeef2}",
+    ".bl-rec-empty{color:#8c959f;text-align:center;padding:18px 8px;font-size:11.5px}",
+    ".bl-rec-filter{display:flex;gap:6px;padding:8px 11px 0}",
+    ".bl-rec-fbtn{border:1px solid #d0d7de;background:#fff;color:#57606a;border-radius:12px;padding:2px 10px;font-size:11px;cursor:pointer}",
+    ".bl-rec-fbtn.bl-on{background:#1a73e8;border-color:#1a73e8;color:#fff}",
+    ".bl-rec-ft{display:flex;flex-wrap:wrap;gap:6px;padding:8px 11px;border-top:1px solid #eaeef2;position:sticky;bottom:0;background:#fff}",
+    "@media (prefers-color-scheme:dark){.bl-rec{background:#161b22;color:#e6edf3;border-color:#30363d}.bl-rec-row{border-color:#30363d}.bl-rec-row:hover{background:#21262d}.bl-rec-fbtn{background:#21262d;border-color:#30363d;color:#e6edf3}.bl-rec-fbtn.bl-on{background:#1a73e8;border-color:#1a73e8;color:#fff}.bl-rec-ft{background:#161b22;border-color:#30363d}.bl-rec-detail{border-color:#30363d;color:#8b949e}.bl-rec-detail b{color:#e6edf3}.bl-rec-zh{color:#8b949e}.bl-rec-act{background:#21262d;border-color:#30363d;color:#e6edf3}.bl-rec-act:hover{background:#30363d}}",
     "@media (prefers-color-scheme:dark){.bl-card{background:#161b22;color:#e6edf3;border-color:#30363d}.bl-card-x:hover{color:#e6edf3}.bl-pop-sbtn{background:#21262d;border-color:#30363d;color:#e6edf3}.bl-pop-sbtn:hover{background:#30363d}.bl-sel{background:#161b22;color:#e6edf3;border-color:#30363d}.bl-find input{background:#0d1117;color:#e6edf3;border-color:#30363d}.bl-find button{background:#21262d;border-color:#30363d;color:#e6edf3}.bl-dual{border-color:#30363d;color:#8b949e}}",
     ".bl-orig{position:fixed;z-index:2147483647;max-width:480px;background:#24292f;color:#fff;border-radius:6px;padding:6px 9px;font-size:12px;line-height:1.5;box-shadow:0 4px 14px rgba(0,0,0,.3);pointer-events:none;white-space:pre-wrap;word-break:break-word}",
     ".bl-orig[hidden]{display:none}",
@@ -318,6 +967,12 @@ function createBioL10nUI(opts) {
     nodes.langBtn.addEventListener("click", function (e) { e.stopPropagation(); toggleLanguage(); });
     pop.appendChild(nodes.langBtn);
 
+    nodes.markBtn = el("button", "bl-pop-btn bl-markbtn", "标记漏翻（0）");
+    nodes.markBtn.type = "button";
+    nodes.markBtn.title = "进入标记模式：点网页上的段落、控件即记一条（Alt+Shift+M）";
+    nodes.markBtn.addEventListener("click", function (e) { e.stopPropagation(); toggleQuick(false); toggleMark(true); });
+    pop.appendChild(nodes.markBtn);
+
     nodes.contrast = popRow("对照模式（悬停看原文）", function (box) {
       settings.contrast = box.checked;
       bioL10nSaveSettings(settings);
@@ -367,6 +1022,11 @@ function createBioL10nUI(opts) {
     cMiss.addEventListener("click", function (e) { e.stopPropagation(); reportMisses(); });
     mini.appendChild(cMiss);
     pop.appendChild(mini);
+
+    nodes.recBtn = el("button", "bl-pop-more", "漏翻记录（0）…");
+    nodes.recBtn.type = "button";
+    nodes.recBtn.addEventListener("click", function (e) { e.stopPropagation(); toggleQuick(false); toggleRecords(true); });
+    pop.appendChild(nodes.recBtn);
 
     pop.appendChild(el("div", "bl-pop-sep"));
 
@@ -431,10 +1091,16 @@ function createBioL10nUI(opts) {
 
   function refreshState() {
     var on = langOn();
+    var n = recordCount();
     if (badge) {
-      badge.className = "bl-badge" + (on ? "" : " bl-off");
-      badge.textContent = on ? "中" : "英";
+      badge.className = "bl-badge" + (markOn ? " bl-mark" : "") + (on ? "" : " bl-off");
+      badge.textContent = markOn ? "标" : (on ? "中" : "英");
+      badge.title = "BioL10n 快捷菜单 · 已记录 " + n + " 条 · Alt+Shift+M 标记漏翻";
     }
+    if (nodes.markBtn) nodes.markBtn.textContent = (markOn ? "退出标记（" : "标记漏翻（") + n + "）";
+    if (nodes.markBtn2) nodes.markBtn2.textContent = (markOn ? "退出标记" : "标记漏翻");
+    if (nodes.recBtn) nodes.recBtn.textContent = "漏翻记录（" + n + "）…";
+    if (nodes.recBtn2) nodes.recBtn2.textContent = "记录列表（" + n + "）";
     if (nodes.langBtn) {
       nodes.langBtn.textContent = on ? "切回原文" : "显示中文";
       nodes.langBtn.className = "bl-pop-btn" + (on ? "" : " bl-off");
@@ -534,6 +1200,28 @@ function createBioL10nUI(opts) {
 
     nodes.stats = el("div", "bl-stats");
     body.appendChild(nodes.stats);
+
+    var secRec = el("div", "bl-sec");
+    var tRec = el("div", "bl-title");
+    tRec.appendChild(el("span", null, "漏翻与误翻记录"));
+    tRec.appendChild(el("span", "bl-v", hasGM ? "跨站保存" : "仅本站"));
+    secRec.appendChild(tRec);
+    secRec.appendChild(el("div", "bl-hint", "点「标记漏翻」后点网页段落/控件即可记一条；记录只存本机，可复制成 issue 或下载 JSON。"));
+    var bRec = el("div", "bl-btns");
+    nodes.markBtn2 = el("button", "bl-btn", "标记漏翻");
+    nodes.markBtn2.type = "button";
+    nodes.markBtn2.addEventListener("click", function () { togglePanel(false); toggleMark(true); });
+    bRec.appendChild(nodes.markBtn2);
+    nodes.recBtn2 = el("button", "bl-btn", "记录列表");
+    nodes.recBtn2.type = "button";
+    nodes.recBtn2.addEventListener("click", function () { toggleRecords(true); });
+    bRec.appendChild(nodes.recBtn2);
+    var scanBtn = el("button", "bl-btn", "扫本页加入");
+    scanBtn.type = "button";
+    scanBtn.addEventListener("click", function () { importPageMisses(); });
+    bRec.appendChild(scanBtn);
+    secRec.appendChild(bRec);
+    body.appendChild(secRec);
 
     var sec = el("div", "bl-sec");
     var title = el("div", "bl-title");
@@ -1178,10 +1866,21 @@ function createBioL10nUI(opts) {
   }
 
   function onKey(e) {
+    if (markOn && (e.key === "Escape" || (e.altKey && e.shiftKey && (e.key === "M" || e.key === "m")))) {
+      if (e.key === "Escape") e.preventDefault();
+      toggleMark(false);
+      return;
+    }
+    if (e.altKey && e.shiftKey && (e.key === "M" || e.key === "m")) {
+      e.preventDefault();
+      toggleMark(!markOn);
+      return;
+    }
     if (e.key === "Escape") {
       if (selPop) { hideSel(); return; }
       if (findList.length) { clearHits(); if (findHint) findHint.textContent = ""; return; }
       if (cardEl) { hideCard(); return; }
+      if (recordsOpen) { toggleRecords(false); return; }
       if (settingsOpen) { togglePanel(false); return; }
       if (popOpen) { toggleQuick(false); return; }
     }
@@ -1253,6 +1952,22 @@ function createBioL10nUI(opts) {
     copyKind: copyKind,
     collectMisses: collectMisses,
     reportMisses: reportMisses,
+    // 0.18.0：跨站记录库（GM 存储优先）、标记模式与导出
+    toggleMark: toggleMark,
+    markOn: function () { return markOn; },
+    recordElement: recordElement,
+    records: function () { return loadRecords().slice(); },
+    recordCount: recordCount,
+    removeRecord: removeRecord,
+    clearRecords: clearRecords,
+    recordsMarkdown: recordsMarkdown,
+    recordsTSV: recordsTSV,
+    recordsJSON: recordsJSON,
+    exportMarkdown: exportMarkdown,
+    exportTSV: exportTSV,
+    toggleRecords: toggleRecords,
+    recordsUI: function () { return recWin; },
+    importPageMisses: importPageMisses,
     card: function () { return cardEl; },
     // 0.12.0：中英互查、英文名定位、双语对照、阅读位置
     lookupPair: lookupPair,

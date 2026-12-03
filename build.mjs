@@ -76,6 +76,7 @@ const header = [
   "// @namespace    biol10n",
   "// @version      " + pkg.version,
   "// @description  离线词库驱动的生物医学网站界面汉化：只替换界面文本，不联网、不调用翻译 API",
+  "// @description:en  Offline dictionary-driven UI localization for biomedical websites (no network, no translation API)",
   "// @author       BioL10n contributors",
   "// @license      MIT",
   "// @homepageURL  https://github.com/qzhengpyuan/biol10n",
@@ -84,20 +85,44 @@ const header = [
   "// @downloadURL  " + RAW_URL,
   "// @updateURL    " + RAW_URL,
   "// @run-at       document-start",
-  "// @grant        none",
+  // 记录库要跨站点共用一份（漏翻记录散落在各站），用脚本管理器的 GM 存储；
+  // 只申请读写删三个接口，不申请 GM_xmlhttpRequest 等任何网络/特权接口。
+  "// @grant        GM_getValue",
+  "// @grant        GM_setValue",
+  "// @grant        GM_deleteValue",
+  "// @grant        unsafeWindow",
   matches,
   "// ==/UserScript==",
   ""
 ].join("\n");
 
 // 词库不直接写成 JS 对象字面量：那样脚本一加载（哪怕不是本站）就会把所有词库全部解析一遍。
-// 这里每本词库单独 gzip + base64 存成字符串，boot 先按 hostname 认出站点，
+// 这里每本词库单独 gzip + base85 存成字符串，boot 先按 hostname 认出站点，
 // 再只用 DecompressionStream 解压该站用到的那几本（meta 只在构建期用，运行期丢掉）。
+// base85 比 base64 少约 25% 的编码体积：GreasyFork 按字符数卡 2,097,152，
+// 这是让带新功能的全量词库仍能上传的关键（GF 发布说明见提交历史）。
+const B85 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+,-./:;<=>?@[]_";
+if (B85.length !== 85) throw new Error("base85 字母表必须 85 个字符，实际 " + B85.length);
+// 4 字节 → 5 字符；末组按剩余字节补零，输出 rem+1 个字符（ascii85 的部分组规则）。
+function encodeB85(buf) {
+  let out = "";
+  for (let i = 0; i < buf.length; i += 4) {
+    const rem = Math.min(4, buf.length - i);
+    let v = 0;
+    for (let j = 0; j < 4; j++) v = (v << 8) | (i + j < buf.length ? buf[i + j] : 0);
+    v >>>= 0;
+    for (let k = 0; k < rem + 1; k++) {
+      const div = Math.pow(85, 4 - k);
+      out += B85.charAt(Math.floor(v / div) % 85);
+    }
+  }
+  return out;
+}
 const dictSrc = {};
 for (const id of Object.keys(dict)) {
   const d = dict[id];
   delete d.meta;
-  dictSrc[id] = zlib.gzipSync(Buffer.from(JSON.stringify(d), "utf8"), { level: 9 }).toString("base64");
+  dictSrc[id] = encodeB85(zlib.gzipSync(Buffer.from(JSON.stringify(d), "utf8"), { level: 9 }));
 }
 
 const engine = read("src/engine.js");

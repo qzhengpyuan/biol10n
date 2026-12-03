@@ -1,6 +1,6 @@
 /**
  * BioL10n boot：由构建脚本注入 DICT 与 SITES，运行时不做任何网络请求。
- * 词库在构建时 gzip + base64 打包，运行时只解压本站用到的那几本。
+ * 词库在构建时 gzip + base85 打包，运行时只解压本站用到的那几本。
  */
 (function () {
   "use strict";
@@ -15,12 +15,38 @@
   // load = 纯词库解压解析耗时。冷启动慢在等 DOM 还是解压在词库，靠这三个数分开看。
   var timing = { ready: 0, load: 0, dict: 0, start: 0 };
 
-  function decodeB64(s) {
-    var bin = atob(s);
-    var n = bin.length;
-    var bytes = new Uint8Array(n);
-    for (var i = 0; i < n; i++) bytes[i] = bin.charCodeAt(i);
-    return bytes;
+  // 构建期 base85 打包（比 base64 省约 25% 字符，GreasyFork 2,097,152 字符上限）。
+  // 字母表与 build.mjs 的 B85 必须逐字一致；不含双引号与反斜杠，避免 JSON 转义吃掉收益。
+  var B85 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+,-./:;<=>?@[]_";
+  var B85_REV = null;
+  function decodeB85(s) {
+    if (!B85_REV) {
+      B85_REV = {};
+      for (var r = 0; r < 85; r++) B85_REV[B85.charAt(r)] = r;
+    }
+    var n = s.length;
+    var out = new Uint8Array(Math.ceil(n * 4 / 5));
+    var o = 0;
+    var i = 0;
+    while (i + 5 <= n) {
+      var v = 0;
+      for (var k = 0; k < 5; k++) v = v * 85 + B85_REV[s.charAt(i + k)];
+      out[o++] = (v >>> 24) & 255;
+      out[o++] = (v >>> 16) & 255;
+      out[o++] = (v >>> 8) & 255;
+      out[o++] = v & 255;
+      i += 5;
+    }
+    var rem = n - i;
+    if (rem > 1) {
+      var v2 = 0;
+      for (var k2 = 0; k2 < rem; k2++) v2 = v2 * 85 + B85_REV[s.charAt(i + k2)];
+      // 末组只带前 rem 个 85 进制位，缺的位按最大值 84 补（ascii85 规约），
+      // 这样重建值与原值只差在低位，前 rem-1 个字节仍然相同。
+      for (var k3 = rem; k3 < 5; k3++) v2 = v2 * 85 + 84;
+      for (var b = 0; b < rem - 1; b++) out[o++] = (v2 >>> (24 - b * 8)) & 255;
+    }
+    return out.subarray(0, o);
   }
 
   // 浏览器原生解压（Chrome 80+ / Firefox 113+ / Safari 16.4+）
@@ -28,10 +54,10 @@
 
   function loadDict(id) {
     if (dictPromises[id]) return dictPromises[id];
-    var b64 = DICT_SRC[id];
-    if (!b64) return Promise.resolve(null);
+    var packed = DICT_SRC[id];
+    if (!packed) return Promise.resolve(null);
     dictPromises[id] = new Response(
-      new Blob([decodeB64(b64)]).stream().pipeThrough(new DecompressionStream("gzip"))
+      new Blob([decodeB85(packed)]).stream().pipeThrough(new DecompressionStream("gzip"))
     ).text().then(function (text) {
       return JSON.parse(text);
     }).catch(function (e) {
@@ -214,13 +240,23 @@
         enable: function () { engine.enable(); ui.refreshState(); },
         ui: ui,
         originalText: function (el) { return engine.originalText(el); },
+        // 0.18.0：跨站记录的调试入口（真机验证用）
+        records: function () { return ui.records(); },
+        recordCount: function () { return ui.recordCount(); },
+        recordsMarkdown: function () { return ui.recordsMarkdown(); },
+        mark: function (on) { return ui.toggleMark(on); },
         tpl: function () { return { count: templates.length }; },
         timing: function () { return timing; }
       };
     } catch (e) { /* 页面可能禁止写 window */ }
+    // @grant unsafeWindow 后，TM 沙盒里的页面上下文是 unsafeWindow；两个都挂，
+    // 控制台与 CDP 才都能读到同一份调试接口。
+    try {
+      if (typeof unsafeWindow !== "undefined" && unsafeWindow) unsafeWindow.__BIOL10N = window.__BIOL10N;
+    } catch (e2) { /* 页面可能禁止写 unsafeWindow */ }
 
-    // Alt+Shift+L 一键切回英文
-    window.addEventListener("keydown", function (e) {
+    // Alt+Shift+L 一键切回英文（挂 document：TM 沙盒里 window 的键盘事件不保证送达）
+    document.addEventListener("keydown", function (e) {
       if (e.altKey && e.shiftKey && (e.key === "L" || e.key === "l")) {
         editorToggle(engine);
       }

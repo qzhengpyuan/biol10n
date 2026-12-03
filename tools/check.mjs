@@ -76,13 +76,19 @@ const FORBIDDEN = [
   ["fetch(", "网络请求"], ["XMLHttpRequest", "网络请求"], ["WebSocket", "网络请求"],
   ["sendBeacon", "网络请求"], ["eval(", "字符串求值"], ["new Function", "字符串求值"],
   ["innerHTML", "写入 HTML"], ["outerHTML", "写入 HTML"], ["insertAdjacentHTML", "写入 HTML"],
-  ["document.cookie", "身份数据"], ["GM_", "特权接口"], ["@require", "远程依赖"],
+  ["document.cookie", "身份数据"], ["GM_xmlhttpRequest", "网络请求"], ["GM_download", "网络请求"],
+  ["GM_cookie", "身份数据"], ["GM_notification", "系统通知"], ["@require", "远程依赖"],
   ["@resource", "远程依赖"], ["@connect", "网络请求"]
 ];
-for (const f of ["src/engine.js", "src/boot.js"]) {
+// 0.18.0 起允许 GM 存储：只给记录库跨站保存用，白名单外的 GM_* 一律报错。
+const GM_ALLOWED = new Set(["GM_getValue", "GM_setValue", "GM_deleteValue"]);
+for (const f of ["src/engine.js", "src/ui.js", "src/boot.js"]) {
   const code = fs.readFileSync(R(f), "utf8");
   for (const [needle, why] of FORBIDDEN) {
     if (code.includes(needle)) err(f + " 出现 " + needle + "（" + why + "）");
+  }
+  for (const m of code.match(/GM_[A-Za-z]+/g) || []) {
+    if (!GM_ALLOWED.has(m)) err(f + " 出现未允许的 GM 接口: " + m);
   }
 }
 

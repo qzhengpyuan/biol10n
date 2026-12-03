@@ -6,7 +6,9 @@
 
 仓库地址：<https://github.com/qzhengpyuan/biol10n>
 GreasyFork：<https://greasyfork.org/zh-CN/scripts/608786>（0.17.14，公开）
-脚本猫脚本站：<https://scriptcat.org/zh-CN/script-show-page/9127>（已公开，站内搜索「BioL10n」即可找到）
+脚本猫脚本站：<https://scriptcat.org/zh-CN/script-show-page/9127>（0.17.14，公开）
+
+当前发布：GreasyFork 与脚本猫均已同步 **0.17.14**（2026-12-03）。
 
 ## 为什么做这个
 
@@ -37,12 +39,12 @@ PubMed、GEO、UCSC、Ensembl、KEGG、HPA、cBioPortal、GDC 这些数据库、
 
 ## 安装
 
-脚本已在 GreasyFork 与脚本猫公开：站内搜索「BioL10n」即可找到，也可以直接用下面的链接安装。
+脚本已在 GreasyFork 与脚本猫公开，两个商店当前都是 0.17.14：站内搜索「BioL10n」即可找到，也可以直接用下面的链接安装。
 
 1. 装 Tampermonkey（Chrome / Firefox）或 ScriptCat
 2. 打开 [GreasyFork 页面](https://greasyfork.org/zh-CN/scripts/608786) 或 [脚本猫页面](https://scriptcat.org/zh-CN/script-show-page/9127) 点安装
    - GreasyFork 上的代码为过 2,097,152 字符上限做了压缩；可读源码与提交历史以 GitHub 为准
-   - 或者直接导入源码：[biol10n.user.js](https://raw.githubusercontent.com/qzhengpyuan/biol10n/release/biol10n.user.js)
+   - 或者直接导入源码：[biol10n.user.js](https://cdn.jsdelivr.net/gh/qzhengpyuan/biol10n@release/biol10n.user.js)（jsDelivr；`raw.githubusercontent.com` 在国内常被截断）
 3. 打开已支持的站点，界面文本自动变中文；右下角「中」字悬浮球上双击、或按 `Alt+Shift+L`，可以随时切回原文（不刷新页面）
 
 ScriptCat 在新版 Chrome（MV3）下还需要在 `chrome://extensions` → 脚本猫详情 → 打开「允许运行用户脚本」，否则脚本装上了也不会执行。这个开关按 profile 保存，重启浏览器后保持开启。
@@ -185,7 +187,7 @@ ScriptCat 在新版 Chrome（MV3）下还需要在 `chrome://extensions` → 脚
 
 ## 词库
 
-85 个站点、108 册词库按站点分文件，一个站点只加载自己那几本。
+95 个站点、118 册词库按站点分文件，一个站点只加载自己那几本。
 
 | 词库 | 条数 | 规则 | 模板 | 覆盖 |
 |---|---|---|---|---|
@@ -314,15 +316,17 @@ ScriptCat 在新版 Chrome（MV3）下还需要在 `chrome://extensions` → 脚
 
 ```bash
 npm install          # 只装 jsdom（仅测试用）
-npm test             # 引擎、面板、站点与产物单测（2,000+ 条）
+npm test             # 引擎、面板、站点与产物单测（当前 2,521 条）
 node tools/check.mjs # 词库格式、代码红线、术语一致性
 node tools/terms.mjs # 术语一致性单独校验
 npm run build        # 生成 dist/biol10n.user.js（单文件、内联全部词库）
 node tools/apply.mjs # 构建并装进本机 ScriptCat（浏览器已开 CDP 时）
 
-# 发版：构建产物推到 release 分支，webhook 通知脚本猫同步
+# 发版：先提交 main，再生成 release 提交
+git add -A && git commit
 node tools/release.mjs
-git push origin release
+# 推送前确认已获用户许可
+git push origin main release
 ```
 
 真实页面残留报告 / 覆盖率 / 冒烟测试（前两个需要浏览器开着 CDP 9227）：

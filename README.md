@@ -5,6 +5,7 @@
 离线词库驱动的生物医学网站界面汉化脚本（Tampermonkey / ScriptCat）。
 
 仓库地址：<https://github.com/qzhengpyuan/biol10n>
+GreasyFork：<https://greasyfork.org/zh-CN/scripts/608786>（0.17.14，公开）
 脚本猫脚本站：<https://scriptcat.org/zh-CN/script-show-page/9127>（已公开，站内搜索「BioL10n」即可找到）
 
 ## 为什么做这个
@@ -36,10 +37,11 @@ PubMed、GEO、UCSC、Ensembl、KEGG、HPA、cBioPortal、GDC 这些数据库、
 
 ## 安装
 
-脚本已在脚本猫公开：站内搜索「BioL10n」即可找到，也可以直接用下面的链接安装。
+脚本已在 GreasyFork 与脚本猫公开：站内搜索「BioL10n」即可找到，也可以直接用下面的链接安装。
 
 1. 装 Tampermonkey（Chrome / Firefox）或 ScriptCat
-2. 打开 [脚本猫页面](https://scriptcat.org/zh-CN/script-show-page/9127) 点安装
+2. 打开 [GreasyFork 页面](https://greasyfork.org/zh-CN/scripts/608786) 或 [脚本猫页面](https://scriptcat.org/zh-CN/script-show-page/9127) 点安装
+   - GreasyFork 上的代码为过 2,097,152 字符上限做了压缩；可读源码与提交历史以 GitHub 为准
    - 或者直接导入源码：[biol10n.user.js](https://raw.githubusercontent.com/qzhengpyuan/biol10n/release/biol10n.user.js)
 3. 打开已支持的站点，界面文本自动变中文；右下角「中」字悬浮球上双击、或按 `Alt+Shift+L`，可以随时切回原文（不刷新页面）
 

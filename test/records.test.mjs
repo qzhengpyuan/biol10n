@@ -269,3 +269,162 @@ test("记录窗口能打开并列出记录", () => {
     clearGM();
   }
 });
+
+// ---------- 0.19.0 P1：选区记录、原文卡片记录、备注、导入 ----------
+
+test("选中中文即出记录按钮，记误翻写入 src=selection", async () => {
+  withGM();
+  const { dom, factory, doc, win } = boot("<main><h2>Results</h2><p>显示第 1 条，共 20 条结果</p></main>");
+  try {
+    const ui = makeUI(factory);
+    ui.attach(eng(function () { return "Showing 1 of 20 results"; }));
+    const p = doc.querySelector("p");
+    const range = doc.createRange();
+    range.selectNodeContents(p);
+    const s = win.getSelection();
+    s.removeAllRanges();
+    s.addRange(range);
+    p.dispatchEvent(new win.MouseEvent("mouseup", { bubbles: true, cancelable: true, clientX: 100, clientY: 120 }));
+    await new Promise(function (r) { win.setTimeout(r, 80); });
+    const pop = doc.querySelector(".bl-sel");
+    assert.ok(pop, "没有词典命中时，选中一段话也应浮出卡片");
+    const btn = Array.prototype.slice.call(pop.querySelectorAll(".bl-sel-act")).filter(function (b) { return b.textContent === "记误翻"; })[0];
+    assert.ok(btn, "应提供记误翻按钮");
+    btn.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+    const list = ui.records();
+    assert.equal(list.length, 1);
+    assert.equal(list[0].kind, "bad");
+    assert.equal(list[0].src, "selection");
+    assert.equal(list[0].zh, "显示第 1 条，共 20 条结果");
+    assert.equal(list[0].en, "Showing 1 of 20 results");
+    assert.equal(btn.disabled, true, "记完按钮应禁用，避免重复点");
+  } finally {
+    dom.window.close();
+    clearGM();
+  }
+});
+
+test("选中英文只给记漏翻，写入 kind=miss", async () => {
+  withGM();
+  const { dom, factory, doc, win } = boot("<main><p>Hello world</p></main>");
+  try {
+    const ui = makeUI(factory);
+    ui.attach(eng(function () { return "Hello world"; }));
+    const p = doc.querySelector("p");
+    const range = doc.createRange();
+    range.selectNodeContents(p);
+    const s = win.getSelection();
+    s.removeAllRanges();
+    s.addRange(range);
+    p.dispatchEvent(new win.MouseEvent("mouseup", { bubbles: true, cancelable: true, clientX: 60, clientY: 80 }));
+    await new Promise(function (r) { win.setTimeout(r, 80); });
+    const pop = doc.querySelector(".bl-sel");
+    assert.ok(pop);
+    const acts = Array.prototype.slice.call(pop.querySelectorAll(".bl-sel-act")).map(function (b) { return b.textContent; });
+    assert.deepEqual(acts, ["记漏翻"]);
+    pop.querySelector(".bl-sel-act").dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+    const rec = ui.records()[0];
+    assert.equal(rec.kind, "miss");
+    assert.equal(rec.src, "selection");
+    assert.equal(rec.en, "Hello world");
+  } finally {
+    dom.window.close();
+    clearGM();
+  }
+});
+
+test("Alt+点击的原文卡片能记误翻，src=card", () => {
+  withGM();
+  const { dom, factory, doc, win } = boot("<main><p>显示第 1 条，共 20 条结果</p></main>");
+  try {
+    const ui = makeUI(factory);
+    ui.attach(eng(function () { return "Showing 1 of 20 results"; }));
+    const p = doc.querySelector("p");
+    p.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true, altKey: true, clientX: 40, clientY: 50 }));
+    const card = doc.querySelector(".bl-card");
+    assert.ok(card, "Alt+点击应弹出原文卡片");
+    const btn = Array.prototype.slice.call(card.querySelectorAll("button")).filter(function (b) { return b.textContent === "记误翻"; })[0];
+    assert.ok(btn);
+    btn.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+    const rec = ui.records()[0];
+    assert.equal(rec.kind, "bad");
+    assert.equal(rec.src, "card");
+    assert.equal(rec.en, "Showing 1 of 20 results");
+    assert.equal(rec.zh, "显示第 1 条，共 20 条结果");
+  } finally {
+    dom.window.close();
+    clearGM();
+  }
+});
+
+test("记录窗口能存备注，导出 Markdown/TSV/JSON 都带上", () => {
+  withGM();
+  const { dom, factory, doc, win } = boot("<main><p>Hello world</p></main>");
+  try {
+    const ui = makeUI(factory);
+    ui.attach(eng(function () { return "Hello world"; }));
+    ui.recordElement(doc.querySelector("p"));
+    ui.toggleRecords(true);
+    const inp = doc.querySelector(".bl-rec-note-inp");
+    assert.ok(inp, "记录行里应有备注输入框");
+    inp.value = "建议译成：你好世界";
+    inp.dispatchEvent(new win.Event("change", { bubbles: true }));
+    assert.equal(ui.records()[0].note, "建议译成：你好世界");
+    const md = ui.recordsMarkdown();
+    assert.match(md, /备注：建议译成：你好世界/);
+    const tsv = ui.recordsTSV();
+    assert.match(tsv.split("\n")[0], /备注$/);
+    assert.match(tsv, /建议译成：你好世界/);
+    const json = JSON.parse(ui.recordsJSON());
+    assert.equal(json.records[0].note, "建议译成：你好世界");
+    assert.equal(json.records[0].src, "mark");
+    assert.match(doc.querySelector(".bl-rec-row").textContent, /来源：标记/);
+  } finally {
+    dom.window.close();
+    clearGM();
+  }
+});
+
+test("导入 JSON：合并同一条、新增别站、坏数据跳过", () => {
+  withGM();
+  const { dom, factory, doc } = boot("<main><p>Hello world</p></main>");
+  try {
+    const ui = makeUI(factory);
+    ui.attach(eng(function () { return "Hello world"; }));
+    ui.recordElement(doc.querySelector("p"));
+    const data = JSON.parse(ui.recordsJSON());
+    data.records[0].n = 5;
+    data.records[0].note = "把 20 改成二十";
+    data.records[0].ts = Date.now() + 1000;
+    data.records.push({ host: "example.org", path: "/x", en: "New sentence", kind: "miss", sel: "div" });
+    data.records.push({ host: "", en: "bad" });
+    const res = ui.importRecordsJSON(JSON.stringify(data), true);
+    assert.deepEqual(res, { added: 1, merged: 1, skipped: 1, total: 2 });
+    const list = ui.records();
+    const old = list.filter(function (r) { return r.host === "pubmed.ncbi.nlm.nih.gov"; })[0];
+    assert.equal(old.n, 5);
+    assert.equal(old.note, "把 20 改成二十");
+    assert.equal(old.src, "mark", "合并时不该改已有记录的来源");
+    const fresh = list.filter(function (r) { return r.host === "example.org"; })[0];
+    assert.equal(fresh.src, "import");
+    assert.equal(fresh.en, "New sentence");
+  } finally {
+    dom.window.close();
+    clearGM();
+  }
+});
+
+test("导入坏文件不写记录", () => {
+  withGM();
+  const { dom, factory, doc } = boot("<main><p>Hello</p></main>");
+  try {
+    const ui = makeUI(factory);
+    ui.attach(eng(function () { return "Hello"; }));
+    assert.equal(ui.importRecordsJSON("not json", true), null);
+    assert.equal(ui.importRecordsJSON("{\"a\":1}", true), null);
+    assert.equal(ui.recordCount(), 0);
+  } finally {
+    dom.window.close();
+    clearGM();
+  }
+});

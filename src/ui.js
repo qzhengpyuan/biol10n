@@ -105,7 +105,7 @@ function createBioL10nUI(opts) {
   }
 
 
-  // ---------- 记录库：跨网页的漏翻/误翻记录（0.18.0） ----------
+  // ---------- 记录库：跨网页的漏翻/误翻记录（0.18.0；0.19.0 加选区/卡片/备注/导入） ----------
   // 存储优先级：脚本管理器的 GM 存储（按脚本跨站点共享）→ localStorage（只在本站）。
   // 记录只落本机，导出由用户手动复制/下载；脚本不联网、不上传。
   var RECORD_KEY = "biol10n:records";
@@ -138,7 +138,11 @@ function createBioL10nUI(opts) {
     }
     var arr = [];
     if (raw) { try { arr = JSON.parse(raw); } catch (e3) { arr = []; } }
-    records = Array.isArray(arr) ? arr.filter(function (r) { return r && typeof r.en === "string" && r.en; }) : [];
+    records = Array.isArray(arr) ? arr.filter(function (r) { return r && typeof r.en === "string" && r.en; }).map(function (r) {
+      if (typeof r.note !== "string") r.note = "";
+      if (!r.src) r.src = "mark";
+      return r;
+    }) : [];
     if (records.length > RECORD_CAP) records = records.slice(records.length - RECORD_CAP);
     // 之前没有 GM 授权时存在 localStorage 的旧记录，第一次读到就搬进跨站存储。
     if (hasGM && !fromGM && records.length) saveRecords();
@@ -176,6 +180,7 @@ function createBioL10nUI(opts) {
         records[i].ts = rec.ts || Date.now();
         records[i].n = (records[i].n || 1) + 1;
         if (rec.zh) records[i].zh = rec.zh;
+        if (rec.note) records[i].note = rec.note;
         saveRecords();
         refreshState();
         if (recordsOpen) renderRecords();
@@ -184,6 +189,8 @@ function createBioL10nUI(opts) {
     }
     rec.id = "r" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     rec.n = 1;
+    if (typeof rec.note !== "string") rec.note = "";
+    if (!rec.src) rec.src = "mark";
     records.push(rec);
     saveRecords();
     refreshState();
@@ -222,6 +229,14 @@ function createBioL10nUI(opts) {
     if (k === "bad") return "误翻待改";
     if (k === "attr") return "属性未翻";
     return "漏翻";
+  }
+  function srcName(s) {
+    if (s === "selection") return "选区";
+    if (s === "card") return "原文卡片";
+    if (s === "import") return "导入";
+    if (s === "legacy") return "旧记录";
+    if (s === "scan") return "扫页";
+    return "标记";
   }
   function fmtTs(ts) {
     var d = new Date(ts || Date.now());
@@ -341,8 +356,8 @@ function createBioL10nUI(opts) {
     return r;
   }
 
-  /** 记录一个元素：点控件优先记属性，否则记它所在段落的文本。 */
-  function recordElement(el0) {
+  /** 记录一个元素：点控件优先记属性，否则记它所在段落的文本。src 标注入口来源。 */
+  function recordElement(el0, src) {
     if (!el0 || el0.nodeType !== 1) return null;
     var block = pickBlock(el0);
     if (!block) return null;
@@ -353,6 +368,7 @@ function createBioL10nUI(opts) {
     }
     if (!rec) rec = textRecord(block);
     if (!rec) return null;
+    rec.src = src || "mark";
     return addRecord(rec);
   }
 
@@ -482,6 +498,7 @@ function createBioL10nUI(opts) {
       if (r.attr) lines.push("  - 属性：" + r.attr);
       lines.push("  - 原文：" + (r.en || ""));
       if (r.zh) lines.push("  - 当前：" + (r.zh || ""));
+      if (r.note) lines.push("  - 备注：" + r.note);
       if (r.dicts && r.dicts.length) lines.push("  - 词库：" + r.dicts.join(", "));
       if (r.n > 1) lines.push("  - 重复标记：" + r.n + " 次");
     });
@@ -490,9 +507,9 @@ function createBioL10nUI(opts) {
 
   function recordsTSV(list) {
     list = list || visibleRecords();
-    var rows = ["时间\t类型\t站点\t页面\t原文\t当前\t选择器\t属性\t词库"];
+    var rows = ["时间\t类型\t站点\t页面\t原文\t当前\t选择器\t属性\t词库\t备注"];
     list.forEach(function (r) {
-      rows.push([fmtTs(r.ts), kindName(r.kind), r.host || "", r.url || "", r.en || "", r.zh || "", r.sel || "", r.attr || "", (r.dicts || []).join(",")].join("\t"));
+      rows.push([fmtTs(r.ts), kindName(r.kind), r.host || "", r.url || "", r.en || "", r.zh || "", r.sel || "", r.attr || "", (r.dicts || []).join(","), r.note || ""].join("\t"));
     });
     return rows.join("\n");
   }
@@ -543,6 +560,86 @@ function createBioL10nUI(opts) {
     } catch (e2) { toast("下载失败，可改用复制 Markdown"); return false; }
   }
 
+  // 导入 JSON：逐条校验，按 recKey 合并，不整体替换。
+  function normalizeImported(r) {
+    if (!r || typeof r !== "object") return null;
+    var en = cleanText(r.en).slice(0, 1000);
+    if (!en || !/[A-Za-z]/.test(en)) return null;
+    var host = String(r.host || "").slice(0, 120);
+    if (!host) return null;
+    var ts = Number(r.ts);
+    if (!isFinite(ts) || ts <= 0) ts = Date.now();
+    var kind = r.kind === "bad" || r.kind === "attr" || r.kind === "miss" ? r.kind : (CJK_RE.test(r.zh || "") ? "bad" : "miss");
+    return {
+      ts: ts,
+      host: host,
+      path: String(r.path || "/").slice(0, 300),
+      url: String(r.url || "").slice(0, 400),
+      title: String(r.title || "").slice(0, 120),
+      site: String(r.site || "").slice(0, 40),
+      dicts: Array.isArray(r.dicts) ? r.dicts.slice(0, 8).map(String) : [],
+      ver: String(r.ver || "").slice(0, 20),
+      kind: kind,
+      en: en,
+      zh: cleanText(r.zh).slice(0, 1000),
+      sel: String(r.sel || "").slice(0, 500),
+      head: String(r.head || "").slice(0, 80),
+      tag: String(r.tag || "").slice(0, 20),
+      cls: String(r.cls || "").slice(0, 80),
+      attr: ATTR_NAMES.indexOf(r.attr) >= 0 ? r.attr : "",
+      n: Math.max(1, Math.min(9999, parseInt(r.n, 10) || 1)),
+      note: cleanText(r.note).slice(0, 200),
+      src: "import"
+    };
+  }
+
+  function importRecordsJSON(text, skipConfirm) {
+    loadRecords();
+    var data = null;
+    try { data = typeof text === "string" ? JSON.parse(text) : text; } catch (e1) { toast("JSON 解析失败"); return null; }
+    var list = Array.isArray(data) ? data : (data && Array.isArray(data.records) ? data.records : null);
+    if (!list) { toast("不是 BioL10n 记录文件（缺 records 数组）"); return null; }
+    var incoming = [], skipped = 0;
+    for (var i = 0; i < list.length; i++) {
+      var x = normalizeImported(list[i]);
+      if (x) incoming.push(x); else skipped++;
+    }
+    if (!incoming.length) { toast("没有可导入的记录（跳过 " + skipped + " 条）"); return { added: 0, merged: 0, skipped: skipped, total: records.length }; }
+    var seen = {};
+    records.forEach(function (r) { seen[recKey(r)] = true; });
+    var previewAdded = 0, previewMerged = 0;
+    incoming.forEach(function (r) { if (seen[recKey(r)]) previewMerged++; else { previewAdded++; seen[recKey(r)] = true; } });
+    if (!skipConfirm && typeof win.confirm === "function") {
+      var ok = false;
+      try { ok = win.confirm("将新增 " + previewAdded + " 条、合并 " + previewMerged + " 条、跳过 " + skipped + " 条。继续导入？"); } catch (e2) { ok = true; }
+      if (!ok) return null;
+    }
+    var added = 0, merged = 0;
+    incoming.forEach(function (rec) {
+      var hit = null, k = recKey(rec);
+      for (var j = records.length - 1; j >= 0; j--) if (recKey(records[j]) === k) { hit = records[j]; break; }
+      if (!hit) {
+        rec.id = "r" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+        records.push(rec);
+        added++;
+        return;
+      }
+      merged++;
+      hit.n = Math.max(hit.n || 1, rec.n || 1);
+      hit.ts = Math.max(hit.ts || 0, rec.ts || 0);
+      if (rec.zh) hit.zh = rec.zh;
+      if (rec.note) hit.note = rec.note;
+      if (!hit.sel && rec.sel) hit.sel = rec.sel;
+    });
+    records.sort(function (a, b) { return (a.ts || 0) - (b.ts || 0); });
+    if (records.length > RECORD_CAP) records = records.slice(records.length - RECORD_CAP);
+    saveRecords();
+    refreshState();
+    if (recordsOpen) renderRecords();
+    toast("导入完成：新增 " + added + " 条，合并 " + merged + " 条" + (skipped ? "，跳过 " + skipped + " 条" : ""));
+    return { added: added, merged: merged, skipped: skipped, total: records.length };
+  }
+
   function recRow(r) {
     var row = el("div", "bl-rec-row");
     var top = el("div", "bl-rec-top");
@@ -582,6 +679,29 @@ function createBioL10nUI(opts) {
       dLine.appendChild(doc.createTextNode(r.dicts.join(", ")));
       detail.appendChild(dLine);
     }
+    var noteLine = el("div", "bl-rec-note");
+    noteLine.appendChild(el("b", null, "备注："));
+    var noteInput = doc.createElement("input");
+    noteInput.type = "text";
+    noteInput.className = "bl-rec-note-inp";
+    noteInput.maxLength = 200;
+    noteInput.value = r.note || "";
+    noteInput.placeholder = "译法建议或为什么错（可选，失焦保存）";
+    noteInput.setAttribute("data-biol10n-ui", "1");
+    noteInput.addEventListener("click", function (ev) { ev.stopPropagation(); });
+    noteInput.addEventListener("change", function () {
+      var v = cleanText(noteInput.value).slice(0, 200);
+      if (v === (r.note || "")) return;
+      r.note = v;
+      saveRecords();
+      toast("备注已保存");
+    });
+    noteLine.appendChild(noteInput);
+    detail.appendChild(noteLine);
+    var srcLine = el("div");
+    srcLine.appendChild(el("b", null, "来源："));
+    srcLine.appendChild(doc.createTextNode(srcName(r.src)));
+    detail.appendChild(srcLine);
     var acts = el("div");
     var cpy = el("button", "bl-rec-act", "复制这条");
     cpy.type = "button";
@@ -596,7 +716,7 @@ function createBioL10nUI(opts) {
     detail.appendChild(acts);
     row.appendChild(detail);
     row.addEventListener("click", function (e) {
-      if (e.target && e.target.closest && e.target.closest("button")) return;
+      if (e.target && e.target.closest && e.target.closest("button,input,textarea,select,a")) return;
       detail.style.display = detail.style.display === "none" ? "" : "none";
     });
     return row;
@@ -662,6 +782,11 @@ function createBioL10nUI(opts) {
     js.type = "button";
     js.addEventListener("click", function () { downloadJSON(); });
     ft.appendChild(js);
+    var imp = el("button", "bl-btn", "导入 JSON");
+    imp.type = "button";
+    imp.title = "合并另一个浏览器导出的记录，不覆盖现有记录";
+    imp.addEventListener("click", function () { fileInput.click(); });
+    ft.appendChild(imp);
     var clr = el("button", "bl-btn", "清空");
     clr.type = "button";
     var armed = false, armTimer = null;
@@ -683,6 +808,27 @@ function createBioL10nUI(opts) {
     close.addEventListener("click", function () { toggleRecords(false); });
     ft.appendChild(close);
     recWin.appendChild(ft);
+    var fileInput = doc.createElement("input");
+    fileInput.type = "file";
+    fileInput.accept = ".json,application/json";
+    fileInput.style.display = "none";
+    fileInput.setAttribute("data-biol10n-ui", "1");
+    fileInput.addEventListener("change", function () {
+      var f = fileInput.files && fileInput.files[0];
+      if (!f) return;
+      var done = function (txt) { importRecordsJSON(txt, false); fileInput.value = ""; };
+      if (win.FileReader) {
+        var fr = new win.FileReader();
+        fr.onload = function () { done(String(fr.result || "")); };
+        fr.onerror = function () { toast("读取文件失败"); fileInput.value = ""; };
+        fr.readAsText(f);
+      } else if (f.text) {
+        f.text().then(done, function () { toast("读取文件失败"); });
+      } else {
+        toast("浏览器不支持读取本地文件");
+      }
+    });
+    recWin.appendChild(fileInput);
     (doc.body || doc.documentElement).appendChild(recWin);
   }
 
@@ -785,6 +931,10 @@ function createBioL10nUI(opts) {
     ".bl-sel{position:fixed;z-index:2147483647;max-width:320px;background:#fff;color:#1f2328;border:1px solid #d0d7de;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.22);padding:7px 9px;font-size:12px;line-height:1.5;cursor:copy}",
     ".bl-sel b{font-weight:600}",
     ".bl-sel .bl-sel-k{color:#8c959f;font-size:10.5px}",
+    ".bl-sel-acts{display:flex;gap:5px;margin-top:6px}",
+    ".bl-sel-act{border:1px solid #d0d7de;background:#f6f8fa;color:#24292f;border-radius:5px;padding:2px 8px;font-size:11px;cursor:pointer}",
+    ".bl-sel-act:hover{background:#eef1f4}",
+    ".bl-sel-act:disabled{opacity:.55;cursor:default}",
     ".bl-pop-hd{display:flex;align-items:center;gap:6px;color:#6e7781;font-size:11px;margin:0 0 6px 2px}",
     ".bl-pop-btn{display:block;width:100%;border:1px solid #1a73e8;background:#1a73e8;color:#fff;border-radius:7px;padding:7px 8px;font-size:12.5px;font-weight:600;cursor:pointer;text-align:center}",
     ".bl-pop-btn:hover{background:#1667d2}",
@@ -818,6 +968,9 @@ function createBioL10nUI(opts) {
     ".bl-rec-en{word-break:break-word}",
     ".bl-rec-zh{color:#57606a;word-break:break-word;margin-top:1px}",
     ".bl-rec-meta{color:#8c959f;font-size:10.5px;margin-top:2px;word-break:break-all}",
+    ".bl-rec-note{display:flex;align-items:center;gap:4px;margin-top:5px;color:#57606a}",
+    ".bl-rec-note b{color:#1f2328;font-weight:600}",
+    ".bl-rec-note-inp{flex:1;min-width:0;border:1px solid #d0d7de;border-radius:5px;padding:2px 6px;font-size:11px;color:#24292f;background:#fff}",
     ".bl-rec-detail{border-top:1px dashed #d0d7de;margin-top:5px;padding-top:5px;color:#57606a;font-size:11px;word-break:break-all}",
     ".bl-rec-detail b{color:#1f2328;font-weight:600}",
     ".bl-rec-act{border:1px solid #d0d7de;background:#f6f8fa;color:#1f2328;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer;margin:5px 6px 0 0}",
@@ -827,8 +980,8 @@ function createBioL10nUI(opts) {
     ".bl-rec-fbtn{border:1px solid #d0d7de;background:#fff;color:#57606a;border-radius:12px;padding:2px 10px;font-size:11px;cursor:pointer}",
     ".bl-rec-fbtn.bl-on{background:#1a73e8;border-color:#1a73e8;color:#fff}",
     ".bl-rec-ft{display:flex;flex-wrap:wrap;gap:6px;padding:8px 11px;border-top:1px solid #eaeef2;position:sticky;bottom:0;background:#fff}",
-    "@media (prefers-color-scheme:dark){.bl-rec{background:#161b22;color:#e6edf3;border-color:#30363d}.bl-rec-row{border-color:#30363d}.bl-rec-row:hover{background:#21262d}.bl-rec-fbtn{background:#21262d;border-color:#30363d;color:#e6edf3}.bl-rec-fbtn.bl-on{background:#1a73e8;border-color:#1a73e8;color:#fff}.bl-rec-ft{background:#161b22;border-color:#30363d}.bl-rec-detail{border-color:#30363d;color:#8b949e}.bl-rec-detail b{color:#e6edf3}.bl-rec-zh{color:#8b949e}.bl-rec-act{background:#21262d;border-color:#30363d;color:#e6edf3}.bl-rec-act:hover{background:#30363d}}",
-    "@media (prefers-color-scheme:dark){.bl-card{background:#161b22;color:#e6edf3;border-color:#30363d}.bl-card-x:hover{color:#e6edf3}.bl-pop-sbtn{background:#21262d;border-color:#30363d;color:#e6edf3}.bl-pop-sbtn:hover{background:#30363d}.bl-sel{background:#161b22;color:#e6edf3;border-color:#30363d}.bl-find input{background:#0d1117;color:#e6edf3;border-color:#30363d}.bl-find button{background:#21262d;border-color:#30363d;color:#e6edf3}.bl-dual{border-color:#30363d;color:#8b949e}}",
+    "@media (prefers-color-scheme:dark){.bl-rec{background:#161b22;color:#e6edf3;border-color:#30363d}.bl-rec-row{border-color:#30363d}.bl-rec-row:hover{background:#21262d}.bl-rec-fbtn{background:#21262d;border-color:#30363d;color:#e6edf3}.bl-rec-fbtn.bl-on{background:#1a73e8;border-color:#1a73e8;color:#fff}.bl-rec-ft{background:#161b22;border-color:#30363d}.bl-rec-detail{border-color:#30363d;color:#8b949e}.bl-rec-detail b{color:#e6edf3}.bl-rec-zh{color:#8b949e}.bl-rec-act{background:#21262d;border-color:#30363d;color:#e6edf3}.bl-rec-act:hover{background:#30363d}.bl-rec-note{color:#8b949e}.bl-rec-note b{color:#e6edf3}.bl-rec-note-inp{background:#0d1117;color:#e6edf3;border-color:#30363d}}",
+    "@media (prefers-color-scheme:dark){.bl-card{background:#161b22;color:#e6edf3;border-color:#30363d}.bl-card-x:hover{color:#e6edf3}.bl-pop-sbtn{background:#21262d;border-color:#30363d;color:#e6edf3}.bl-pop-sbtn:hover{background:#30363d}.bl-sel{background:#161b22;color:#e6edf3;border-color:#30363d}.bl-sel-act{background:#21262d;border-color:#30363d;color:#e6edf3}.bl-sel-act:hover{background:#30363d}.bl-find input{background:#0d1117;color:#e6edf3;border-color:#30363d}.bl-find button{background:#21262d;border-color:#30363d;color:#e6edf3}.bl-dual{border-color:#30363d;color:#8b949e}}",
     ".bl-orig{position:fixed;z-index:2147483647;max-width:480px;background:#24292f;color:#fff;border-radius:6px;padding:6px 9px;font-size:12px;line-height:1.5;box-shadow:0 4px 14px rgba(0,0,0,.3);pointer-events:none;white-space:pre-wrap;word-break:break-word}",
     ".bl-orig[hidden]{display:none}",
     "@media (prefers-color-scheme:dark){.bl-pop{background:#161b22;color:#e6edf3;border-color:#30363d}.bl-pop-hd{color:#8b949e}.bl-pop-row:hover{background:#21262d}.bl-pop-sep{border-color:#30363d}.bl-pop-btn.bl-off{background:#21262d;border-color:#30363d;color:#e6edf3}.bl-orig{background:#e6edf3;color:#0d1117}}",
@@ -1551,7 +1704,22 @@ function createBioL10nUI(opts) {
     if (cardEl) { try { cardEl.remove(); } catch (e) {} cardEl = null; }
   }
 
-  function showCard(text, x, y) {
+  function recordCard(blk, en) {
+    var now = cleanText(blk && blk.textContent);
+    if (!now) return null;
+    var r = baseRecord();
+    r.kind = "bad";
+    r.en = cleanText(en).slice(0, 1000);
+    r.zh = now.slice(0, 1000);
+    r.sel = cssSelector(blk);
+    r.head = nearestHeading(blk);
+    r.tag = blk.tagName.toLowerCase();
+    r.cls = String(blk.className || "").slice(0, 80);
+    r.src = "card";
+    return addRecord(r);
+  }
+
+  function showCard(text, x, y, blk) {
     hideCard();
     cardEl = el("div", "bl-card");
     cardEl.setAttribute("data-biol10n-ui", "1");
@@ -1570,6 +1738,18 @@ function createBioL10nUI(opts) {
     c1.type = "button";
     c1.addEventListener("click", function () { copyPayload(text, "已复制英文"); });
     btns.appendChild(c1);
+    if (blk) {
+      var mk = el("button", "bl-btn", "记误翻");
+      mk.type = "button";
+      mk.addEventListener("click", function () {
+        var rec = recordCard(blk, text);
+        if (!rec) { toast("这一页没有可记录的原文"); return; }
+        mk.textContent = "已记";
+        mk.disabled = true;
+        toastAction("已记录误翻，累计 " + recordCount() + " 条", "撤销", function () { removeRecord(rec.id); });
+      });
+      btns.appendChild(mk);
+    }
     cardEl.appendChild(btns);
     (doc.body || doc.documentElement).appendChild(cardEl);
     var w = cardEl.offsetWidth || 360, h = cardEl.offsetHeight || 200;
@@ -1602,7 +1782,7 @@ function createBioL10nUI(opts) {
     e.preventDefault();
     e.stopPropagation();
     // 原文常带缩进/换行（HTML 里的制表符与换行），卡片里折成单行更好读
-    showCard(String(orig).replace(/\s+/g, " ").trim(), e.clientX, e.clientY);
+    showCard(String(orig).replace(/\s+/g, " ").trim(), e.clientX, e.clientY, blk);
   }
 
 
@@ -1613,24 +1793,99 @@ function createBioL10nUI(opts) {
     if (selPop) { try { selPop.remove(); } catch (e) {} selPop = null; }
   }
 
-  function showSel(pair, x, y) {
+  // 选区记录：只选了一段中文/英文也能记，不要求词典里有对应词条。
+  function recordFromSelection(kind, text, block) {
+    text = cleanText(text);
+    if (!text || !block) return null;
+    var r = baseRecord();
+    if (kind === "bad" || CJK_RE.test(text)) {
+      r.kind = "bad";
+      r.zh = text.slice(0, 1000);
+      var en = "";
+      try { en = cleanText(engine && engine.originalText ? engine.originalText(block) : ""); } catch (e1) { en = ""; }
+      if (!en || !/[A-Za-z]/.test(en)) { toast("这一段没有可还原的英文原文，先切回英文再试"); return null; }
+      r.en = en.slice(0, 1000);
+    } else {
+      if (!/[A-Za-z]/.test(text)) { toast("选中的内容里没有英文"); return null; }
+      r.kind = "miss";
+      r.en = text.slice(0, 1000);
+      r.zh = "";
+    }
+    r.sel = cssSelector(block);
+    r.head = nearestHeading(block);
+    r.tag = block.tagName.toLowerCase();
+    r.cls = String(block.className || "").slice(0, 80);
+    r.src = "selection";
+    return addRecord(r);
+  }
+
+  function showSel(pair, x, y, ctx) {
     hideSel();
+    ctx = ctx || {};
+    var picked = cleanText(ctx.text || (pair && pair.en) || "");
+    if (!picked) return;
     selPop = el("div", "bl-sel");
     selPop.setAttribute("data-biol10n-ui", "1");
-    var r1 = el("div", null);
-    r1.appendChild(el("span", "bl-sel-k", "英文 "));
-    r1.appendChild(el("b", null, pair.en));
-    selPop.appendChild(r1);
-    var r2 = el("div", null);
-    r2.appendChild(el("span", "bl-sel-k", "中文 "));
-    r2.appendChild(el("b", null, pair.zh));
-    selPop.appendChild(r2);
-    selPop.appendChild(el("div", "bl-sel-k", "点击复制中英对照"));
-    selPop.addEventListener("click", function () { copyPayload(pair.zh + "\t" + pair.en, "已复制中英对照"); hideSel(); });
+    if (pair) {
+      var r1 = el("div", null);
+      r1.appendChild(el("span", "bl-sel-k", "英文 "));
+      r1.appendChild(el("b", null, pair.en));
+      selPop.appendChild(r1);
+      var r2 = el("div", null);
+      r2.appendChild(el("span", "bl-sel-k", "中文 "));
+      r2.appendChild(el("b", null, pair.zh));
+      selPop.appendChild(r2);
+      selPop.appendChild(el("div", "bl-sel-k", "点击复制中英对照"));
+    } else {
+      var r0 = el("div", null);
+      r0.appendChild(el("span", "bl-sel-k", "选中 "));
+      r0.appendChild(el("b", null, picked));
+      selPop.appendChild(r0);
+      selPop.appendChild(el("div", "bl-sel-k", "记下来，补词库或报问题时用"));
+    }
+    var acts = el("div", "bl-sel-acts");
+    var missBtn = null, badBtn = null;
+    if (!CJK_RE.test(picked)) {
+      missBtn = el("button", "bl-sel-act", "记漏翻");
+      missBtn.type = "button";
+      missBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        var rec = recordFromSelection("miss", picked, ctx.block);
+        if (rec) { missBtn.textContent = "已记"; missBtn.disabled = true; toastAction("已记录漏翻，累计 " + recordCount() + " 条", "撤销", function () { removeRecord(rec.id); }); }
+      });
+      acts.appendChild(missBtn);
+    }
+    if (pair || CJK_RE.test(picked)) {
+      badBtn = el("button", "bl-sel-act", "记误翻");
+      badBtn.type = "button";
+      badBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        var rec = recordFromSelection("bad", picked, ctx.block);
+        if (rec) { badBtn.textContent = "已记"; badBtn.disabled = true; toastAction("已记录误翻，累计 " + recordCount() + " 条", "撤销", function () { removeRecord(rec.id); }); }
+      });
+      acts.appendChild(badBtn);
+    }
+    if (acts.childNodes.length) selPop.appendChild(acts);
+    if (pair) {
+      selPop.addEventListener("click", function (e) {
+        if (e.target && e.target.closest && e.target.closest(".bl-sel-act")) return;
+        copyPayload(pair.zh + "\t" + pair.en, "已复制中英对照"); hideSel();
+      });
+    } else {
+      selPop.addEventListener("click", function () { hideSel(); });
+    }
     (doc.body || doc.documentElement).appendChild(selPop);
-    var w = selPop.offsetWidth || 240, h = selPop.offsetHeight || 70;
+    var w = selPop.offsetWidth || 260, h = selPop.offsetHeight || 70;
     selPop.style.left = Math.max(6, Math.min(win.innerWidth - w - 6, (x || 12))) + "px";
     selPop.style.top = Math.max(6, Math.min(win.innerHeight - h - 6, (y || 12) + 16)) + "px";
+  }
+
+  function selectionBlock() {
+    var sel = null;
+    try { sel = win.getSelection ? win.getSelection() : null; } catch (e1) { sel = null; }
+    var node = sel && (sel.anchorNode || sel.focusNode);
+    var el0 = node && (node.nodeType === 3 ? node.parentElement : node);
+    return el0 ? pickBlock(el0) : null;
   }
 
   function onSelect(e) {
@@ -1639,10 +1894,12 @@ function createBioL10nUI(opts) {
       var s = "";
       try { s = String(win.getSelection ? win.getSelection().toString() : ""); } catch (err) {}
       s = normTerm(s);
-      if (!s || s.length > 60 || s.indexOf("\n") >= 0) { hideSel(); return; }
+      if (s.length < 3 || s.length > 60 || s.indexOf("\n") >= 0) { hideSel(); return; }
+      if (!/[A-Za-z\u3400-\u4dbf\u4e00-\u9fff]/.test(s)) { hideSel(); return; }
       var pair = lookupPair(s);
-      if (!pair) { hideSel(); return; }
-      showSel(pair, e.clientX, e.clientY);
+      var block = selectionBlock();
+      if (!pair && !block) { hideSel(); return; }
+      showSel(pair, e.clientX, e.clientY, { text: s, block: block });
     }, 30);
   }
 
@@ -1952,7 +2209,7 @@ function createBioL10nUI(opts) {
     copyKind: copyKind,
     collectMisses: collectMisses,
     reportMisses: reportMisses,
-    // 0.18.0：跨站记录库（GM 存储优先）、标记模式与导出
+    // 0.18.0：跨站记录库（GM 存储优先）、标记模式与导出；0.19.0：选区/卡片记录、备注、导入
     toggleMark: toggleMark,
     markOn: function () { return markOn; },
     recordElement: recordElement,
@@ -1963,6 +2220,7 @@ function createBioL10nUI(opts) {
     recordsMarkdown: recordsMarkdown,
     recordsTSV: recordsTSV,
     recordsJSON: recordsJSON,
+    importRecordsJSON: importRecordsJSON,
     exportMarkdown: exportMarkdown,
     exportTSV: exportTSV,
     toggleRecords: toggleRecords,

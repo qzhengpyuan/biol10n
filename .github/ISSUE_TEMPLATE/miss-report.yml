@@ -25,7 +25,7 @@ body:
     attributes:
       label: 脚本版本
       description: 控制台执行 __BIOL10N.stats()，或看脚本管理器里的版本号
-      placeholder: 0.18.0
+      placeholder: 0.19.0
     validations:
       required: true
 

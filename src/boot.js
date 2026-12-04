@@ -240,7 +240,7 @@
         enable: function () { engine.enable(); ui.refreshState(); },
         ui: ui,
         originalText: function (el) { return engine.originalText(el); },
-        // 0.18.0：跨站记录的调试入口（真机验证用）
+        // 0.18.0 起：跨站记录的调试入口（真机验证用）
         records: function () { return ui.records(); },
         recordCount: function () { return ui.recordCount(); },
         recordsMarkdown: function () { return ui.recordsMarkdown(); },

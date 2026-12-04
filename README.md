@@ -5,10 +5,10 @@
 离线词库驱动的生物医学网站界面汉化脚本（Tampermonkey / ScriptCat）。
 
 仓库地址：<https://github.com/qzhengpyuan/biol10n>
-GreasyFork：<https://greasyfork.org/zh-CN/scripts/608786>（0.17.14，公开）
-脚本猫脚本站：<https://scriptcat.org/zh-CN/script-show-page/9127>（0.17.14，公开）
+GreasyFork：<https://greasyfork.org/zh-CN/scripts/608786>（0.19.0，公开）
+脚本猫脚本站：<https://scriptcat.org/zh-CN/script-show-page/9127>（0.19.0，公开）
 
-当前发布：GreasyFork 与脚本猫均已同步 **0.17.14**（2026-12-03）。
+当前发布：GreasyFork 与脚本猫均已同步 **0.19.0**（2026-12-04）。
 
 ## 为什么做这个
 

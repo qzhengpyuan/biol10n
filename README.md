@@ -6,7 +6,9 @@
 
 仓库地址：<https://github.com/qzhengpyuan/biol10n>
 GreasyFork：<https://greasyfork.org/zh-CN/scripts/608786>（0.17.14，公开）
-脚本猫脚本站：<https://scriptcat.org/zh-CN/script-show-page/9127>（已公开，站内搜索「BioL10n」即可找到）
+脚本猫脚本站：<https://scriptcat.org/zh-CN/script-show-page/9127>（0.17.14，公开）
+
+当前发布：GreasyFork 与脚本猫均已同步 **0.17.14**（2026-12-03）。
 
 ## 为什么做这个
 
@@ -37,17 +39,17 @@ PubMed、GEO、UCSC、Ensembl、KEGG、HPA、cBioPortal、GDC 这些数据库、
 
 ## 安装
 
-脚本已在 GreasyFork 与脚本猫公开：站内搜索「BioL10n」即可找到，也可以直接用下面的链接安装。
+脚本已在 GreasyFork 与脚本猫公开：站内搜索「BioL10n」即可找到，也可以直接用下面的链接安装。商店版本以页面显示为准；0.19.0 起可以直接在选区与原文卡片上记漏翻/误翻，见下文。
 
 1. 装 Tampermonkey（Chrome / Firefox）或 ScriptCat
 2. 打开 [GreasyFork 页面](https://greasyfork.org/zh-CN/scripts/608786) 或 [脚本猫页面](https://scriptcat.org/zh-CN/script-show-page/9127) 点安装
    - GreasyFork 上的代码为过 2,097,152 字符上限做了压缩；可读源码与提交历史以 GitHub 为准
-   - 或者直接导入源码：[biol10n.user.js](https://raw.githubusercontent.com/qzhengpyuan/biol10n/release/biol10n.user.js)
+   - 或者直接导入源码：[biol10n.user.js](https://cdn.jsdelivr.net/gh/qzhengpyuan/biol10n@release/biol10n.user.js)（jsDelivr；`raw.githubusercontent.com` 在国内常被截断）
 3. 打开已支持的站点，界面文本自动变中文；右下角「中」字悬浮球上双击、或按 `Alt+Shift+L`，可以随时切回原文（不刷新页面）
 
 ScriptCat 在新版 Chrome（MV3）下还需要在 `chrome://extensions` → 脚本猫详情 → 打开「允许运行用户脚本」，否则脚本装上了也不会执行。这个开关按 profile 保存，重启浏览器后保持开启。
 
-调试：控制台里 `__BIOL10N.stats()` 看命中数与当前站点使用的词库，`__BIOL10N.misses()` 看没翻到的英文，`__BIOL10N.toggle()` 或 `Alt+Shift+L` 切换中英。
+调试：控制台里 `__BIOL10N.stats()` 看命中数与当前站点使用的词库，`__BIOL10N.misses()` 看没翻到的英文，`__BIOL10N.records()` 看漏翻/误翻记录，`__BIOL10N.toggle()` 或 `Alt+Shift+L` 切换中英。
 
 ## 悬浮球与快捷菜单
 
@@ -79,9 +81,23 @@ ScriptCat 在新版 Chrome（MV3）下还需要在 `chrome://extensions` → 脚
 - **站点与词库**：当前识别到的站点名、域名，以及本站加载了哪几本词库、各多少条
 - **统计**：本页已替换的文本数、整条命中 / 规则命中 / 属性命中、漏翻数
 - **未翻译文本记录**（默认关闭）：打开后只在本机 localStorage 记录本页没被词库命中的文字（去重、最多 400 条，含所在页面路径），可以逐条点击复制或一键复制全部。用来发现漏网的界面文字，补词库时不用再手工翻页面
+- **漏翻与误翻记录**：跨站记录库、标记模式与问题导出，详见下一节
 - **暂停 / 恢复本页汉化**、**隐藏悬浮按钮**（隐藏后按 Alt+Shift+B 重新显示）
 
 记录默认关闭，不打开就不写任何日志；所有数据只存在本机，不上传。
+
+## 漏翻与误翻记录（0.19.0）
+
+界面没被词库命中、或译文需要改的时候，不用再手工截图抄原文：
+
+- **标记模式**：按 `Alt+Shift+M`，或快捷菜单里的「标记漏翻」。页面左上角出现提示条，单击任意段落、表格单元格、按钮即记一条；这一次点击会被拦截（不会跳链接、不会触发页面按钮），`Esc` 或再按一次快捷键退出。
+- **选中即记**：用鼠标选中一段中文或英文（3–60 字符），浮出的小卡上会多出「记误翻」或「记漏翻」按钮，点一下入库，不用先打开记录窗口；选中中文时会尝试取回所在段落的英文原文，取不到就提示先切回英文。
+- **原文卡片记一条**：按住 `Alt` 点中文段落弹出的英文原文卡片上也有「记误翻」，适合对照后确认这一段译错。
+- 每条记录自动带上：时间、站点、页面路径、选择器、最近标题、英文原文、当前文本、属性名（placeholder/title/aria-label/alt）与来源（标记 / 选区 / 原文卡片 / 导入），同一处重复点只累加次数。
+- **备注**：记录窗口里每条可以填一句译法建议（最多 200 字，失焦保存），会一起写进 Markdown、TSV 与 JSON。
+- **记录窗口**：快捷菜单「漏翻记录」，按「本站 / 全部」筛选；逐条复制、定位（同页会滚动并闪烁高亮）、删除；底部「复制 Markdown」可直接粘进 GitHub issue，「复制 TSV」给 Excel，「下载 JSON」做备份，「导入 JSON」把另一台浏览器导出的记录合并进来（同一条合并、不覆盖旧记录），清空需二次确认。
+- **跨站保存**：记录存在脚本管理器的 GM 存储里（ScriptCat、Tampermonkey 都支持），换一个站点打开记录窗口也能看到；没有 GM 接口时退回本站 localStorage。上限 800 条，超出丢最旧。
+- 提交问题时用仓库的「漏翻 / 误翻报告」issue 模板，把「复制 Markdown」的内容原样粘进去即可。
 
 ## 静态文案
 
@@ -94,10 +110,10 @@ ScriptCat 在新版 Chrome（MV3）下还需要在 `chrome://extensions` → 脚
 
 ## 体积与加载
 
-构建时每本词库单独 gzip + base64 打包，运行时按站解压（`DecompressionStream`），不用本站的词库一个字节都不解。
+构建时每本词库单独 gzip + base85 打包（比 base64 少约 25% 编码字符，也为过 GreasyFork 的 2,097,152 字符上限留余量），运行时按站解压（`DecompressionStream`），不用本站的词库一个字节都不解。
 
-- 单文件产物 **2187 KB**（2,239,811 字节）；词库里 118 个文件共 36465 条词条（含 1896 条规则）+ 2252 条模板，覆盖 95 个站点
-- 解压开销在 `document-end` 之后：PubMed 帮助页 24–140 ms、HPA 133–241 ms（三本词库合计约 150 KB 的 base64）
+- 单文件产物 **2112 KB**（2,163,174 字节）；词库里 118 个文件共 36465 条词条（含 1896 条规则）+ 2252 条模板，覆盖 95 个站点
+- 解压开销在 `document-end` 之后：PubMed 帮助页 24–140 ms、HPA 133–241 ms（三本词库合计约 144 KB 的打包串）
 - 整页首次扫描（同时修掉了两处 O(n²)：`querySelector("br")` 与逐节点 `textContent`）：PubMed 帮助页 98–117 ms、HPA 281 ms，脚本整体耗时 34–473 ms
 - 大表格页（3.6 万元素 / 3.4 万文本节点的数据集表格）：首扫 3.3 s → **0.93 s**、重扫 1.2 s → **0.35 s**（-72% / -71%）；同一批词反复出现 2 万次的页面：首扫 2.3 s → **0.55 s**、重扫 0.54 s → **0.17 s**。做法：
   - 跳过的判定（`skipNode` / `inBlock` / 正文保护）原本每个文本节点都往上爬一遍祖先链，现在同一元素一轮只算一次，并把结论按「祖先已判定」继承下去；
@@ -185,7 +201,7 @@ ScriptCat 在新版 Chrome（MV3）下还需要在 `chrome://extensions` → 脚
 
 ## 词库
 
-85 个站点、108 册词库按站点分文件，一个站点只加载自己那几本。
+95 个站点、118 册词库按站点分文件，一个站点只加载自己那几本。
 
 | 词库 | 条数 | 规则 | 模板 | 覆盖 |
 |---|---|---|---|---|
@@ -314,15 +330,17 @@ ScriptCat 在新版 Chrome（MV3）下还需要在 `chrome://extensions` → 脚
 
 ```bash
 npm install          # 只装 jsdom（仅测试用）
-npm test             # 引擎、面板、站点与产物单测（2,000+ 条）
+npm test             # 引擎、面板、站点与产物单测（当前 2,521 条）
 node tools/check.mjs # 词库格式、代码红线、术语一致性
 node tools/terms.mjs # 术语一致性单独校验
 npm run build        # 生成 dist/biol10n.user.js（单文件、内联全部词库）
 node tools/apply.mjs # 构建并装进本机 ScriptCat（浏览器已开 CDP 时）
 
-# 发版：构建产物推到 release 分支，webhook 通知脚本猫同步
+# 发版：先提交 main，再生成 release 提交
+git add -A && git commit
 node tools/release.mjs
-git push origin release
+# 推送前确认已获用户许可
+git push origin main release
 ```
 
 真实页面残留报告 / 覆盖率 / 冒烟测试（前两个需要浏览器开着 CDP 9227）：

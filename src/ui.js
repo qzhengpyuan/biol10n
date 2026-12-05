@@ -116,6 +116,7 @@ function createBioL10nUI(opts) {
   var recWin = null;
   var recTitle = null;
   var recList = null;
+  var recSus = null;
   var recHostBtn = null;
   var recAllBtn = null;
   var recFilter = "host";
@@ -802,6 +803,90 @@ function createBioL10nUI(opts) {
     }
   }
 
+
+  // P2：可疑译文扫描。只出候选，不自动改写；判据必须便宜且能解释，
+  // 命中后由用户点「记一条」进入记录库（kind=bad, src=scan）。
+  function suspectReasons(en, zh) {
+    var zhLen = (zh.match(/[\u4e00-\u9fff]/g) || []).length;
+    if (zhLen < 6 || zhLen > 400) return null;
+    if (!/[A-Za-z]{2}/.test(en)) return null;
+    var words = en.trim().split(/\s+/).length;
+    if (words < 4) return null;
+    var reasons = [];
+    var latin = (zh.match(/[A-Za-z]/g) || []).length;
+    // 基因名/登录号通常全大写或带数字，混排里出现成片的普通英文词才算残留。
+    var prose = (zh.match(/(?:^|[^A-Za-z])[A-Za-z]{4,}(?:[^A-Za-z]|$)/g) || []).length;
+    if (latin / zhLen > 0.35 && latin >= 4) reasons.push("英文残留 " + latin + " 字符");
+    else if (prose >= 2) reasons.push("混入 " + prose + " 个英文词");
+    var dens = zhLen / words;
+    if (dens < 0.8) reasons.push("疑似漏译 " + zhLen + " 字/" + words + " 词");
+    else if (dens > 4.5) reasons.push("疑似增译 " + zhLen + " 字/" + words + " 词");
+    if (/[,;?!]/.test(zh)) reasons.push("中文里出现英文标点");
+    return reasons.length ? reasons : null;
+  }
+
+  function scanSuspects(limit) {
+    var found = [];
+    var seen = {};
+    var body = doc.body;
+    if (!body) return found;
+    var list = body.querySelectorAll("p,li,td,th,dd,dt,h1,h2,h3,h4,h5,h6,div");
+    var cap = Math.min(list.length, 4000);
+    for (var i = 0; i < cap; i++) {
+      var e = list[i];
+      if (!e || (e.closest && e.closest("[data-biol10n-ui]"))) continue;
+      if (e.children.length > 3) continue;
+      var zh = cleanText(e.textContent || "");
+      if (!/[\u4e00-\u9fff]/.test(zh) || zh.length < 6 || zh.length > 400) continue;
+      var en = "";
+      try { en = cleanText(engine && engine.originalText ? engine.originalText(e) : ""); } catch (e1) { en = ""; }
+      if (!en) continue;
+      var reasons = suspectReasons(en, zh);
+      if (!reasons) continue;
+      var key = cssSelector(e);
+      if (!key || seen[key]) continue;
+      seen[key] = 1;
+      found.push({ el: e, en: en, zh: zh, sel: key, reasons: reasons, score: reasons.length });
+      if (found.length >= (limit || 20)) break;
+    }
+    found.sort(function (a, b) { return b.score - a.score; });
+    return found;
+  }
+
+  function runSuspectScan() {
+    if (!recSus) return [];
+    recSus.textContent = "";
+    var list = [];
+    try { list = scanSuspects(20); } catch (e) { list = []; }
+    var hd = el("div", "bl-rec-sus-hd", "可疑译文（本页）：" + list.length + " 条");
+    recSus.appendChild(hd);
+    if (!list.length) { recSus.appendChild(el("div", "bl-rec-empty", "没扫到可疑译文")); return list; }
+    list.forEach(function (c) {
+      var row = el("div", "bl-rec-row");
+      row.appendChild(el("div", "bl-rec-zh", "当前：" + c.zh.slice(0, 160)));
+      row.appendChild(el("div", "bl-rec-en", "原文：" + c.en.slice(0, 160)));
+      row.appendChild(el("div", "bl-rec-meta", c.reasons.join("；")));
+      var add = el("button", "bl-btn", "记一条");
+      add.type = "button";
+      add.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        var r = baseRecord();
+        r.kind = "bad";
+        r.src = "scan";
+        r.en = c.en.slice(0, 1000);
+        r.zh = c.zh.slice(0, 1000);
+        r.sel = c.sel;
+        r.tag = c.el.tagName.toLowerCase();
+        r.cls = String(c.el.className || "").slice(0, 80);
+        r.note = c.reasons.join("；");
+        if (addRecord(r)) { add.textContent = "已记"; add.disabled = true; }
+      });
+      row.appendChild(add);
+      recSus.appendChild(row);
+    });
+    return list;
+  }
+
   function buildRecords() {
     recWin = el("div", "bl-rec");
     recWin.setAttribute("data-biol10n-ui", "1");
@@ -830,6 +915,8 @@ function createBioL10nUI(opts) {
 
     recList = el("div", "bl-rec-list");
     recWin.appendChild(recList);
+    recSus = el("div", "bl-rec-sus");
+    recWin.appendChild(recSus);
 
     var ft = el("div", "bl-rec-ft");
     var md = el("button", "bl-btn", "复制 Markdown");
@@ -854,6 +941,11 @@ function createBioL10nUI(opts) {
     legacy.title = "把本站旧版的自动漏翻日志与手动漏翻清单并进来；旧键保留";
     legacy.addEventListener("click", function () { importLegacyMisses(false); });
     ft.appendChild(legacy);
+    var sus = el("button", "bl-btn", "查可疑译文");
+    sus.type = "button";
+    sus.title = "只列候选，不自动改；逐条确认后进记录库";
+    sus.addEventListener("click", function () { runSuspectScan(); });
+    ft.appendChild(sus);
     var clr = el("button", "bl-btn", "清空");
     clr.type = "button";
     var armed = false, armTimer = null;
@@ -2289,6 +2381,8 @@ function createBioL10nUI(opts) {
     recordsJSON: recordsJSON,
     importRecordsJSON: importRecordsJSON,
     importLegacyMisses: importLegacyMisses,
+    scanSuspects: scanSuspects,
+    runSuspectScan: runSuspectScan,
     exportMarkdown: exportMarkdown,
     exportTSV: exportTSV,
     toggleRecords: toggleRecords,

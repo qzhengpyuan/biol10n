@@ -105,7 +105,7 @@ function createBioL10nUI(opts) {
   }
 
 
-  // ---------- 记录库：跨网页的漏翻/误翻记录（0.18.0；0.19.0 加选区/卡片/备注/导入） ----------
+  // ---------- 记录库：跨网页的漏翻/误翻记录（0.18.0；0.19.0 加选区/卡片/备注/导入；0.20.0 导入旧存储） ----------
   // 存储优先级：脚本管理器的 GM 存储（按脚本跨站点共享）→ localStorage（只在本站）。
   // 记录只落本机，导出由用户手动复制/下载；脚本不联网、不上传。
   var RECORD_KEY = "biol10n:records";
@@ -640,6 +640,68 @@ function createBioL10nUI(opts) {
     return { added: added, merged: merged, skipped: skipped, total: records.length };
   }
 
+  // 旧存储导入（0.20.0）：本站自动漏翻日志 biol10n:log:<host> 与旧的手动漏翻 biol10n:misses
+  // 都映射成 kind=miss/src=legacy，按 host+path+en 合并；旧键原样保留，用户可回退。
+  // 这两个键都只存在当前 origin 的 localStorage 里，所以只能导入「本站」的旧记录。
+  function importLegacyMisses(skipConfirm) {
+    loadRecords();
+    var host = win.location.hostname || "";
+    var origin = win.location.origin || ("https://" + host);
+    var incoming = [], fromLog = 0, fromMiss = 0;
+    function push(t, p, ts, tag) {
+      t = cleanText(t).slice(0, 1000);
+      if (!t || !/[A-Za-z]/.test(t)) return;
+      incoming.push({ en: t, path: String(p || "/").slice(0, 300), ts: Number(ts) || Date.now(), tag: String(tag || "").slice(0, 20) });
+    }
+    try {
+      var rawLog = win.localStorage.getItem(logKey);
+      var arrLog = rawLog ? JSON.parse(rawLog) : [];
+      if (Array.isArray(arrLog)) arrLog.forEach(function (x) { if (x && typeof x.t === "string") { fromLog++; push(x.t, x.p, x.ts, x.g); } });
+    } catch (e1) {}
+    try {
+      var rawM = win.localStorage.getItem(MISS_KEY);
+      var arrM = rawM ? JSON.parse(rawM) : [];
+      if (Array.isArray(arrM)) arrM.forEach(function (x) { if (x && typeof x.t === "string" && (!x.host || x.host === host)) { fromMiss++; push(x.t, x.p, x.ts, x.tag); } });
+    } catch (e2) {}
+    if (!incoming.length) {
+      toast("本站没有旧的漏翻记录");
+      return { added: 0, merged: 0, total: records.length, fromLog: 0, fromMiss: 0 };
+    }
+    var seenIn = Object.create(null), uniq = [];
+    incoming.forEach(function (x) { var k = recKey({ host: host, path: x.path, en: x.en }); if (seenIn[k]) return; seenIn[k] = 1; uniq.push(x); });
+    var seen = Object.create(null);
+    records.forEach(function (r) { seen[recKey(r)] = 1; });
+    var previewAdded = 0, previewMerged = 0;
+    uniq.forEach(function (x) { var k = recKey({ host: host, path: x.path, en: x.en }); if (seen[k]) previewMerged++; else { previewAdded++; seen[k] = 1; } });
+    if (!skipConfirm && typeof win.confirm === "function") {
+      var ok = false;
+      try { ok = win.confirm("将导入本站旧记录：新增 " + previewAdded + " 条、合并 " + previewMerged + " 条。旧记录不会被删除。继续？"); } catch (e3) { ok = true; }
+      if (!ok) return null;
+    }
+    var added = 0, merged = 0;
+    uniq.forEach(function (x) {
+      var rec = {
+        ts: x.ts, host: host, path: x.path, url: origin + x.path, title: "",
+        site: site.id || "", dicts: [], ver: version || "", kind: "miss",
+        en: x.en, zh: "", sel: "", head: "", tag: x.tag, cls: "", attr: "",
+        n: 1, note: "", src: "legacy"
+      };
+      var k = recKey(rec), hit = null;
+      for (var j = records.length - 1; j >= 0; j--) if (recKey(records[j]) === k) { hit = records[j]; break; }
+      if (!hit) { rec.id = "r" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); records.push(rec); added++; return; }
+      merged++;
+      hit.n = Math.max(hit.n || 1, 1);
+      hit.ts = Math.max(hit.ts || 0, rec.ts || 0);
+    });
+    records.sort(function (a, b) { return (a.ts || 0) - (b.ts || 0); });
+    if (records.length > RECORD_CAP) records = records.slice(records.length - RECORD_CAP);
+    saveRecords();
+    refreshState();
+    if (recordsOpen) renderRecords();
+    toast("旧记录导入完成：新增 " + added + " 条，合并 " + merged + " 条");
+    return { added: added, merged: merged, total: records.length, fromLog: fromLog, fromMiss: fromMiss };
+  }
+
   function recRow(r) {
     var row = el("div", "bl-rec-row");
     var top = el("div", "bl-rec-top");
@@ -787,6 +849,11 @@ function createBioL10nUI(opts) {
     imp.title = "合并另一个浏览器导出的记录，不覆盖现有记录";
     imp.addEventListener("click", function () { fileInput.click(); });
     ft.appendChild(imp);
+    var legacy = el("button", "bl-btn", "导入旧记录");
+    legacy.type = "button";
+    legacy.title = "把本站旧版的自动漏翻日志与手动漏翻清单并进来；旧键保留";
+    legacy.addEventListener("click", function () { importLegacyMisses(false); });
+    ft.appendChild(legacy);
     var clr = el("button", "bl-btn", "清空");
     clr.type = "button";
     var armed = false, armTimer = null;
@@ -2221,6 +2288,7 @@ function createBioL10nUI(opts) {
     recordsTSV: recordsTSV,
     recordsJSON: recordsJSON,
     importRecordsJSON: importRecordsJSON,
+    importLegacyMisses: importLegacyMisses,
     exportMarkdown: exportMarkdown,
     exportTSV: exportTSV,
     toggleRecords: toggleRecords,

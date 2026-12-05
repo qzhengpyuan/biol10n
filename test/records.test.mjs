@@ -428,3 +428,55 @@ test("导入坏文件不写记录", () => {
     clearGM();
   }
 });
+
+test("导入旧记录：自动日志与手动清单合并，旧键保留且幂等", () => {
+  withGM();
+  const { dom, factory, win } = boot("<main><p>Hello world</p></main>");
+  try {
+    win.localStorage.setItem("biol10n:log:pubmed.ncbi.nlm.nih.gov", JSON.stringify([
+      { t: "Auto log text", p: "/12345/", g: "p", ts: 111 },
+      { t: "Auto log text", p: "/12345/", g: "p", ts: 112 }
+    ]));
+    win.localStorage.setItem("biol10n:misses", JSON.stringify([
+      { t: "Manual miss text", host: "pubmed.ncbi.nlm.nih.gov", p: "/12345/", tag: "p", at: "p.x", ts: 222 },
+      { t: "Other host text", host: "example.org", p: "/x", tag: "p", ts: 1 }
+    ]));
+    const ui = makeUI(factory);
+    ui.attach(eng());
+    const a = ui.importLegacyMisses(true);
+    assert.equal(a.added, 2);
+    assert.equal(a.fromLog, 2);
+    assert.equal(a.fromMiss, 1);
+    const recs = ui.records();
+    assert.equal(recs.length, 2);
+    assert.ok(recs.every(function (r) { return r.src === "legacy" && r.kind === "miss"; }));
+    assert.ok(recs.some(function (r) { return r.en === "Auto log text"; }));
+    assert.ok(recs.some(function (r) { return r.en === "Manual miss text"; }));
+    assert.equal(recs.some(function (r) { return r.en === "Other host text"; }), false);
+    const b = ui.importLegacyMisses(true);
+    assert.equal(b.added, 0);
+    assert.equal(b.merged, 2);
+    assert.equal(ui.records().length, 2);
+    assert.ok(win.localStorage.getItem("biol10n:log:pubmed.ncbi.nlm.nih.gov"), "旧日志键应保留");
+    assert.ok(win.localStorage.getItem("biol10n:misses"), "旧清单键应保留");
+  } finally {
+    dom.window.close();
+    clearGM();
+  }
+});
+
+test("没有旧记录时不写入，也不抛错", () => {
+  withGM();
+  const { dom, factory } = boot("<main><p>Hello world</p></main>");
+  try {
+    const ui = makeUI(factory);
+    ui.attach(eng());
+    const res = ui.importLegacyMisses(true);
+    assert.equal(res.added, 0);
+    assert.equal(ui.recordCount(), 0);
+    assert.equal(ui.importLegacyMisses(true).added, 0);
+  } finally {
+    dom.window.close();
+    clearGM();
+  }
+});

@@ -14,3 +14,11 @@ docs/shots/
 test-out*.txt
 test9*.txt
 tmp-*.mjs
+
+# 维护文档：只留本地，不进仓库（2026-12-05 仓库内容边界）
+PLAN.md
+HISTORY.md
+docs/handoff.md
+docs/pitfalls.md
+docs/real-browser-check.md
+AGENTS.md

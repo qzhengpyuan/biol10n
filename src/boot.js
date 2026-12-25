@@ -1,5 +1,5 @@
 /**
- * BioL10n boot：由构建脚本注入 DICT 与 SITES，运行时不做任何网络请求。
+ * BioL10n boot：由构建脚本注入 DICT 与 SITES，除用户点击「一键反馈」外运行时不发起网络请求。
  * 词库在构建时 gzip + base85 打包，运行时只解压本站用到的那几本。
  */
 (function () {

@@ -1,6 +1,6 @@
 /**
  * BioL10n 设置面板：悬浮按钮 + 站点/词库/统计 + 未翻译文本收集（默认关闭）。
- * 设计约束：全部离线、不联网；不碰页面功能；面板自身文字永不参与翻译。
+ * 设计约束：默认离线，只有用户点击「一键反馈」时向反馈服务提交所选记录；不碰页面功能；面板自身文字永不参与翻译。
  */
 function bioL10nLS() {
   try {
@@ -107,9 +107,12 @@ function createBioL10nUI(opts) {
 
   // ---------- 记录库：跨网页的漏翻/误翻记录（0.18.0；0.19.0 加选区/卡片/备注/导入；0.20.0 导入旧存储） ----------
   // 存储优先级：脚本管理器的 GM 存储（按脚本跨站点共享）→ localStorage（只在本站）。
-  // 记录只落本机，导出由用户手动复制/下载；脚本不联网、不上传。
+  // 记录默认只落本机；只有点「一键反馈」才上传当前列表，导出仍由用户手动复制/下载。
   var RECORD_KEY = "biol10n:records";
   var RECORD_CAP = 800;
+  var feedbackUrl = opts.feedbackUrl || "https://oneplus-debian.taile6a371.ts.net:10000/feedback";
+  var recFbBtn = null;
+  var fbBusy = false;
   var hasGM = (typeof GM_getValue === "function") && (typeof GM_setValue === "function");
   var records = null;
   var recordsOpen = false;
@@ -527,6 +530,73 @@ function createBioL10nUI(opts) {
     }, null, 2);
   }
 
+  // ---------- 一键反馈：只上传当前列表，不要求账号 ----------
+  var FEEDBACK_BATCH = 100;
+  function feedbackRecord(r) {
+    return {
+      ts: r.ts || 0, kind: r.kind || "miss", host: r.host || "", path: r.path || "",
+      url: r.url || "", title: r.title || "", site: r.site || "",
+      en: r.en || "", zh: r.zh || "", sel: r.sel || "", head: r.head || "",
+      tag: r.tag || "", cls: r.cls || "", attr: r.attr || "", ver: r.ver || "",
+      dicts: Array.isArray(r.dicts) ? r.dicts.slice(0, 8) : [], n: r.n || 1,
+      note: r.note || "", src: r.src || "", scan: r.scan || ""
+    };
+  }
+  function feedbackPayload(list, now) {
+    return { tool: "BioL10n", version: version, sentAt: now || Date.now(), records: list.map(feedbackRecord) };
+  }
+  function submitFeedback(btn) {
+    if (fbBusy) return false;
+    var list = visibleRecords().filter(function (r) { return r && r.host && r.en && /[A-Za-z]/.test(r.en); });
+    if (!list.length) { toast("还没有可反馈的记录"); return false; }
+    if (typeof GM_xmlhttpRequest !== "function") { toast("当前脚本管理器不支持直接提交，请用「复制 Markdown」"); return false; }
+    var batches = [];
+    for (var i = 0; i < list.length; i += FEEDBACK_BATCH) batches.push(list.slice(i, i + FEEDBACK_BATCH));
+    fbBusy = true;
+    if (btn) { btn.disabled = true; btn.textContent = "提交中 1/" + batches.length; }
+    var total = list.length, doneCount = 0, lastId = "";
+    var restore = function () {
+      fbBusy = false;
+      if (btn) { btn.disabled = false; btn.textContent = "一键反馈"; }
+    };
+    var fail = function (why) {
+      restore();
+      toast(why + "，已成功 " + doneCount + "/" + total + " 条；其余记录仍在本地，可用「复制 Markdown」");
+    };
+    var send = function (k) {
+      if (k >= batches.length) {
+        restore();
+        toast("已提交 " + doneCount + " 条反馈" + (lastId ? "（编号 " + lastId + "）" : ""));
+        return;
+      }
+      if (btn) btn.textContent = "提交中 " + (k + 1) + "/" + batches.length;
+      try {
+        GM_xmlhttpRequest({
+          method: "POST",
+          url: feedbackUrl,
+          headers: { "Content-Type": "application/json" },
+          data: JSON.stringify(feedbackPayload(batches[k])),
+          timeout: 15000,
+          onload: function (res) {
+            var data = null;
+            try { data = JSON.parse(res.responseText); } catch (e1) { data = null; }
+            if (res.status === 200 && data && data.ok) {
+              doneCount += batches[k].length;
+              if (data.id) lastId = data.id;
+              send(k + 1);
+            } else {
+              fail("提交失败" + (data && data.error ? "：" + data.error : "（HTTP " + res.status + "）"));
+            }
+          },
+          onerror: function () { fail("网络不可用"); },
+          ontimeout: function () { fail("提交超时"); }
+        });
+      } catch (e2) { fail("提交失败"); }
+    };
+    send(0);
+    return true;
+  }
+
   function exportMarkdown(list) {
     list = list || visibleRecords();
     if (!list.length) { toast("还没有记录"); return ""; }
@@ -804,24 +874,20 @@ function createBioL10nUI(opts) {
   }
 
 
-  // P2：可疑译文扫描。只出候选，不自动改写；判据必须便宜且能解释，
-  // 命中后由用户点「记一条」进入记录库（kind=bad, src=scan）。
   function suspectReasons(en, zh) {
     var zhLen = (zh.match(/[\u4e00-\u9fff]/g) || []).length;
     if (zhLen < 6 || zhLen > 400) return null;
     if (!/[A-Za-z]{2}/.test(en)) return null;
-    var words = en.trim().split(/\s+/).length;
-    if (words < 4) return null;
     var reasons = [];
-    var latin = (zh.match(/[A-Za-z]/g) || []).length;
-    // 基因名/登录号通常全大写或带数字，混排里出现成片的普通英文词才算残留。
-    var prose = (zh.match(/(?:^|[^A-Za-z])[A-Za-z]{4,}(?:[^A-Za-z]|$)/g) || []).length;
-    if (latin / zhLen > 0.35 && latin >= 4) reasons.push("英文残留 " + latin + " 字符");
-    else if (prose >= 2) reasons.push("混入 " + prose + " 个英文词");
-    var dens = zhLen / words;
-    if (dens < 0.8) reasons.push("疑似漏译 " + zhLen + " 字/" + words + " 词");
-    else if (dens > 4.5) reasons.push("疑似增译 " + zhLen + " 字/" + words + " 词");
-    if (/[,;?!]/.test(zh)) reasons.push("中文里出现英文标点");
+    // 四个以上连续小写英文词才算「该翻没翻」；大写开头的专名、基因名、物种名不算。
+    var phrase = /(?:^|[^A-Za-z])((?:[a-z][A-Za-z'’-]*)(?:\s+[a-z][A-Za-z'’-]*){3,})/.exec(zh);
+    if (phrase) reasons.push("残留英文片段：" + phrase[1].slice(0, 40));
+    var segs = zh.split(/[\n|·•]/).filter(function (s) { return s.trim(); });
+    var words = en.trim().split(/\s+/).length;
+    if (segs.length <= 2 && words >= 8) {
+      var dens = zhLen / words;
+      if (dens < 0.55) reasons.push("疑似漏译 " + zhLen + " 字/" + words + " 词");
+    }
     return reasons.length ? reasons : null;
   }
 
@@ -838,14 +904,17 @@ function createBioL10nUI(opts) {
       if (e.children.length > 3) continue;
       var zh = cleanText(e.textContent || "");
       if (!/[\u4e00-\u9fff]/.test(zh) || zh.length < 6 || zh.length > 400) continue;
+      if (/[{}]|\bfill\s*:|\bstroke\s*:|\.cls-/.test(zh)) continue;
       var en = "";
       try { en = cleanText(engine && engine.originalText ? engine.originalText(e) : ""); } catch (e1) { en = ""; }
       if (!en) continue;
       var reasons = suspectReasons(en, zh);
       if (!reasons) continue;
       var key = cssSelector(e);
-      if (!key || seen[key]) continue;
+      var dedup = en + "\u0000" + zh;
+      if (!key || seen[key] || seen[dedup]) continue;
       seen[key] = 1;
+      seen[dedup] = 1;
       found.push({ el: e, en: en, zh: zh, sel: key, reasons: reasons, score: reasons.length });
       if (found.length >= (limit || 20)) break;
     }
@@ -919,6 +988,11 @@ function createBioL10nUI(opts) {
     recWin.appendChild(recSus);
 
     var ft = el("div", "bl-rec-ft");
+    recFbBtn = el("button", "bl-btn bl-primary", "一键反馈");
+    recFbBtn.type = "button";
+    recFbBtn.title = "把当前列表的记录提交到 BioL10n 反馈服务（仅在点击时联网）";
+    recFbBtn.addEventListener("click", function () { submitFeedback(recFbBtn); });
+    ft.appendChild(recFbBtn);
     var md = el("button", "bl-btn", "复制 Markdown");
     md.type = "button";
     md.addEventListener("click", function () { exportMarkdown(); });
@@ -1518,7 +1592,7 @@ function createBioL10nUI(opts) {
     tRec.appendChild(el("span", null, "漏翻与误翻记录"));
     tRec.appendChild(el("span", "bl-v", hasGM ? "跨站保存" : "仅本站"));
     secRec.appendChild(tRec);
-    secRec.appendChild(el("div", "bl-hint", "点「标记漏翻」后点网页段落/控件即可记一条；记录只存本机，可复制成 issue 或下载 JSON。"));
+    secRec.appendChild(el("div", "bl-hint", "点「标记漏翻」后点网页段落/控件即可记一条；记录默认只存本机，点「一键反馈」才上传，也可复制成 issue 或下载 JSON。"));
     var bRec = el("div", "bl-btns");
     nodes.markBtn2 = el("button", "bl-btn", "标记漏翻");
     nodes.markBtn2.type = "button";
@@ -1600,7 +1674,7 @@ function createBioL10nUI(opts) {
     body.appendChild(sec2);
 
     panel.appendChild(body);
-    var ft = el("div", "bl-ft", "快捷键 Alt+Shift+L 中英切换 · 本脚本不联网");
+    var ft = el("div", "bl-ft", "快捷键 Alt+Shift+L 中英切换 · 默认离线，仅「一键反馈」时上传");
     panel.appendChild(ft);
     (doc.body || doc.documentElement).appendChild(panel);
   }
@@ -2385,6 +2459,8 @@ function createBioL10nUI(opts) {
     runSuspectScan: runSuspectScan,
     exportMarkdown: exportMarkdown,
     exportTSV: exportTSV,
+    submitFeedback: submitFeedback,
+    feedbackPayload: feedbackPayload,
     toggleRecords: toggleRecords,
     recordsUI: function () { return recWin; },
     importPageMisses: importPageMisses,

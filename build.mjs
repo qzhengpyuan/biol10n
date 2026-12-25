@@ -75,8 +75,8 @@ const header = [
   "// @name:en      BioL10n",
   "// @namespace    biol10n",
   "// @version      " + pkg.version,
-  "// @description  离线词库驱动的生物医学网站界面汉化：只替换界面文本，不联网、不调用翻译 API",
-  "// @description:en  Offline dictionary-driven UI localization for biomedical websites (no network, no translation API)",
+  "// @description  离线词库驱动的生物医学网站界面汉化：只替换界面文本，仅点击反馈时联网",
+  "// @description:en  Offline dictionary-driven UI localization for biomedical websites (network only when submitting feedback)",
   "// @author       BioL10n contributors",
   "// @license      MIT",
   "// @homepageURL  https://github.com/qzhengpyuan/biol10n",
@@ -86,11 +86,13 @@ const header = [
   "// @updateURL    " + RAW_URL,
   "// @run-at       document-start",
   // 记录库要跨站点共用一份（漏翻记录散落在各站），用脚本管理器的 GM 存储；
-  // 只申请读写删三个接口，不申请 GM_xmlhttpRequest 等任何网络/特权接口。
+  // 唯一的网络接口是「一键反馈」用的 GM_xmlhttpRequest，只能访问反馈服务。
   "// @grant        GM_getValue",
   "// @grant        GM_setValue",
   "// @grant        GM_deleteValue",
+  "// @grant        GM_xmlhttpRequest",
   "// @grant        unsafeWindow",
+  "// @connect      oneplus-debian.taile6a371.ts.net",
   matches,
   "// ==/UserScript==",
   ""

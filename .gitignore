@@ -22,3 +22,6 @@ docs/handoff.md
 docs/pitfalls.md
 docs/real-browser-check.md
 AGENTS.md
+
+# 反馈服务构建产物
+server/biol10n-feedback

@@ -5,10 +5,10 @@
 离线词库驱动的生物医学网站界面汉化脚本（Tampermonkey / ScriptCat）。
 
 仓库地址：<https://github.com/qzhengpyuan/biol10n>
-GreasyFork：<https://greasyfork.org/zh-CN/scripts/608786>（0.19.0，公开）
-脚本猫脚本站：<https://scriptcat.org/zh-CN/script-show-page/9127>（0.19.0，公开）
+GreasyFork：<https://greasyfork.org/zh-CN/scripts/608786>（0.20.0，公开）
+脚本猫脚本站：<https://scriptcat.org/zh-CN/script-show-page/9127>（0.20.0，公开）
 
-当前发布：GreasyFork 与脚本猫均已同步 **0.19.0**（2026-12-04）。
+当前发布：GreasyFork 与脚本猫均已同步 **0.20.0**（2026-12-26）。
 
 ## 为什么做这个
 
@@ -39,7 +39,7 @@ PubMed、GEO、UCSC、Ensembl、KEGG、HPA、cBioPortal、GDC 这些数据库、
 
 ## 安装
 
-脚本已在 GreasyFork 与脚本猫公开：站内搜索「BioL10n」即可找到，也可以直接用下面的链接安装。商店版本以页面显示为准；0.19.0 起可以直接在选区与原文卡片上记漏翻/误翻，见下文。
+脚本已在 GreasyFork 与脚本猫公开：站内搜索「BioL10n」即可找到，也可以直接用下面的链接安装。商店版本以页面显示为准；0.19.0 起可以直接在选区与原文卡片上记漏翻/误翻，0.20.0 起可在记录窗口「一键反馈」，见下文。
 
 1. 装 Tampermonkey（Chrome / Firefox）或 ScriptCat
 2. 打开 [GreasyFork 页面](https://greasyfork.org/zh-CN/scripts/608786) 或 [脚本猫页面](https://scriptcat.org/zh-CN/script-show-page/9127) 点安装
